@@ -9,10 +9,10 @@
  *     window an unresolved variable inside SVG silently falls back to black.
  */
 
+import { STATUS_SHAPE, statusWord, plainStatus, LEGEND } from './words.js';
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const RAGC = { GREEN: '#0E9F6E', AMBER: '#C2740A', RED: '#DC2626' };
-const RAGW = { GREEN: 'Green', AMBER: 'Amber', RED: 'Red' };
-const RAGS = { GREEN: '●', AMBER: '▲', RED: '■' };   // shape as well as colour
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -57,6 +57,9 @@ export const BRIEF_CSS = `
 .bf-table tr{break-inside:avoid}
 .bf-chip{display:inline-block;padding:1px 7px;border-radius:3px;font-size:10.5px;font-weight:700;color:#fff;white-space:nowrap}
 .bf-green{background:#0E9F6E}.bf-amber{background:#C2740A}.bf-red{background:#DC2626}.bf-grey{background:#7C769D}
+.bf-why{font-size:10px;color:#4A4570;margin-top:2px;max-width:230px}
+.bf-legend{margin:2px 0 0;padding-left:14px}
+.bf-legend li{margin:1px 0}
 .bf-late{color:#DC2626;font-weight:700}.bf-ok{color:#0E9F6E;font-weight:700}
 .bf-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px}
 .bf-groups .bf-table td:first-child{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -123,32 +126,39 @@ export function chartSVG(brief) {
 
 /* ================================== the page ================================== */
 
-const chip = (rag) => (RAGW[rag]
-  ? `<span class="bf-chip bf-${rag.toLowerCase()}">${RAGS[rag]} ${RAGW[rag]}</span>`
+const chip = (rag) => (statusWord(rag) !== 'Not rated' && STATUS_SHAPE[rag]
+  ? `<span class="bf-chip bf-${rag.toLowerCase()}">${STATUS_SHAPE[rag]} ${esc(statusWord(rag))}</span>`
   : '<span class="bf-chip bf-grey">—</span>');
 
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const varianceText = (v) => (v > 0 ? `${plural(v, 'day')} late` : v < 0 ? `${plural(-v, 'day')} early` : 'on target');
+
 function sitesTable(brief) {
-  const head = '<tr><th>Site</th><th>Rating</th><th class="num">Task groups finished</th><th class="num">Done</th><th class="num">WIP</th>'
-    + '<th class="num">Blocked</th><th class="num">Waiting on</th><th class="num">Not started</th><th class="num">% done</th><th>Target / forecast</th><th>Since last week</th></tr>';
+  const head = '<tr><th>Site</th><th>Status</th><th class="num">Task groups finished</th><th class="num">Done</th><th class="num">In progress</th>'
+    + '<th class="num">Stuck</th><th class="num">Waiting on others</th><th class="num">Not started</th><th class="num">% done</th><th class="num">% of time used</th><th>Target and forecast</th><th>Since last week</th></tr>';
   const body = brief.sites.map((s) => {
     const name = `<td><b>${esc(s.code)}</b>${s.description ? `<div class="bf-sub">${esc(s.description)}</div>` : ''}</td>`;
-    if (s.noData) return `<tr>${name}<td colspan="10">${esc(s.reason)}</td></tr>`;
+    if (s.noData) return `<tr>${name}<td colspan="11">${esc(s.reason)}</td></tr>`;
     const sc = s.schedule;
     let fc = '<div>No forecast</div>';
     if (sc.forecastDate) {
       const v = sc.varianceDays;
-      const tag = v == null ? '' : ` <span class="${v > 0 ? 'bf-late' : 'bf-ok'}">(${v > 0 ? '+' : ''}${v} d)</span>`;
+      const tag = v == null ? '' : ` <span class="${v > 0 ? 'bf-late' : 'bf-ok'}">(${esc(varianceText(v))})</span>`;
       fc = `<div>Forecast ${esc(fmtD(sc.forecastDate))}${tag}</div>`;
     }
+    const how = !sc.forecastReliable && sc.forecastMethod ? '<div class="bf-sub">Average speed since start (weekly columns are not a week apart)</div>'
+      : (sc.recentFinished ? `<div class="bf-sub">Finished in the last 3 weeks: ${esc(sc.recentFinished.join(', '))}</div>` : '');
     const m = s.movement;
     const last = m?.comparable
       ? `<span title="${esc(m.text)}">${m.percentChange > 0 ? '+' : ''}${esc(num(m.percentChange))} pts</span>`
       : `<span title="${esc(m?.text || 'No comparison available')}">—</span>`;
     const c = s.counts;
-    return `<tr>${name}<td>${chip(s.overall)}<div class="bf-sub">${esc(s.reportingWeek || '')} · ${esc(fmtD(s.statusDate))}</div></td>`
+    const why = s.statusReasons?.[0] ? `<div class="bf-why">${esc(s.statusReasons[0])}</div>` : '';
+    const note = s.statusNote ? `<div class="bf-why">${esc(s.statusNote)}</div>` : '';
+    return `<tr>${name}<td>${chip(s.overall)}<div class="bf-sub">${esc(s.reportingWeek || '')} · ${esc(fmtD(s.statusDate))}</div>${why}${note}</td>`
       + `<td class="num">${s.groups.complete} of ${s.groups.total}</td><td class="num">${c.finished}</td><td class="num">${c.wip}</td>`
       + `<td class="num">${c.blocked}</td><td class="num">${c.waiting}</td><td class="num">${c.notStarted}</td>`
-      + `<td class="num">${esc(num(s.pctByWeight))}</td><td><div>Target ${esc(fmtD(sc.target))}</div>${fc}</td><td>${last}</td></tr>`;
+      + `<td class="num">${esc(num(s.pctByWeight))}</td><td class="num">${esc(num(s.timeElapsed))}</td><td><div>Target ${esc(fmtD(sc.target))}</div>${fc}${how}</td><td>${last}</td></tr>`;
   }).join('');
   return `<table class="bf-table">${head}${body}</table>`;
 }
@@ -160,12 +170,12 @@ function groupsBlocks(brief) {
       + `<td class="num">${g.done}</td><td class="num">${g.wip}</td><td class="num">${g.pending}</td></tr>`).join('');
     const t = s.groups.rows.reduce((a, g) => ({ d: a.d + g.done, w: a.w + g.wip, p: a.p + g.pending }), { d: 0, w: 0, p: 0 });
     return `<div><h3>${esc(s.code)} <span class="bf-sub">as at ${esc(s.reportingWeek || '')}</span></h3>`
-      + `<table class="bf-table"><tr><th>Task group</th><th class="num">Done</th><th class="num">WIP</th><th class="num">Pending</th></tr>${rows}`
+      + `<table class="bf-table"><tr><th>Task group</th><th class="num">Done</th><th class="num">In progress</th><th class="num">Pending</th></tr>${rows}`
       + `<tr class="bf-total"><td>All groups</td><td class="num">${t.d}</td><td class="num">${t.w}</td><td class="num">${t.p}</td></tr></table></div>`;
   });
   if (!blocks.length) return '';
   return `<h2>Task groups</h2><div class="bf-groups">${blocks.join('')}</div>`
-    + '<div class="bf-note">Pending = not started, blocked or waiting on. A ✓ marks a group with every task finished.</div>';
+    + '<div class="bf-note">Pending = not started, stuck or waiting on others. A ✓ marks a group with every task done.</div>';
 }
 
 function prerequisitesBlock(brief) {
@@ -174,22 +184,45 @@ function prerequisitesBlock(brief) {
     `<tr><td><b>${esc(s.code)}</b></td><td>${esc(p.id)} ${esc(p.name)}</td><td>${esc(p.provider || '—')}</td>`
     + `<td>${esc(p.byWeek ?? '—')}</td><td>${esc(p.status || '—')}</td><td>${esc((p.neededFor || []).join(', ') || '—')}</td></tr>`));
   const unknown = sites.filter((s) => s.prerequisites.notTracked.length).map((s) =>
-    `<div class="bf-note">${esc(s.code)}: ${s.prerequisites.notTracked.length} standard prerequisite${s.prerequisites.notTracked.length === 1 ? ' has' : 's have'} no entry in the site's own table, so their status is unknown.</div>`);
-  if (!rows.length && !unknown.length) return '<h2>Pending prerequisites</h2><div class="bf-note">No prerequisites are pending.</div>';
+    `<div class="bf-note">${esc(s.code)}: ${s.prerequisites.notTracked.length} standard input${s.prerequisites.notTracked.length === 1 ? ' has' : 's have'} no entry in the site's own table, so their status is unknown.</div>`);
+  if (!rows.length && !unknown.length) return '<h2>Pending inputs (prerequisites)</h2><div class="bf-note">No inputs are pending.</div>';
   const table = rows.length
-    ? `<table class="bf-table"><tr><th>Site</th><th>Prerequisite</th><th>From</th><th>Needed by week</th><th>Status</th><th>Needed for tasks</th></tr>${rows.join('')}</table>`
-    : '<div class="bf-note">No prerequisites are recorded as pending.</div>';
-  return `<h2>Pending prerequisites</h2>${table}${unknown.join('')}`;
+    ? `<table class="bf-table"><tr><th>Site</th><th>Input needed</th><th>From</th><th>Needed by week</th><th>Status</th><th>Needed for tasks</th></tr>${rows.join('')}</table>`
+    : '<div class="bf-note">No inputs are recorded as pending.</div>';
+  return `<h2>Pending inputs (prerequisites)</h2>${table}${unknown.join('')}`;
 }
 
 function blockedBlock(brief) {
   const rows = brief.sites.filter((s) => !s.noData).flatMap((s) => s.blocked.map((t) =>
     `<tr><td><b>${esc(s.code)}</b></td><td>${esc(t.taskId)} ${esc(t.name)}${t.group ? `<div class="bf-sub">${esc(t.group)}</div>` : ''}</td>`
-    + `<td>${esc(t.status)}</td><td class="num">${esc(t.weeksStuck ?? '—')}</td><td>${esc(t.resource || '—')}</td>`
+    + `<td>${esc(plainStatus(t.status))}</td><td class="num">${esc(t.weeksStuck ?? '—')}</td><td>${esc(t.resource || '—')}</td>`
     + `<td>${t.reason ? esc(t.reason) : '<i>No log entry</i>'}${t.waitingOn ? ` <span class="bf-sub">(waiting on ${esc(t.waitingOn)})</span>` : ''}</td></tr>`));
-  if (!rows.length) return '<h2>Blocked and waiting tasks</h2><div class="bf-note">No tasks are blocked or waiting.</div>';
-  return `<h2>Blocked and waiting tasks</h2><table class="bf-table"><tr><th>Site</th><th>Task</th><th>Status</th><th class="num">Weeks</th><th>Owner</th><th>Reason</th></tr>${rows.join('')}</table>`
-    + '<div class="bf-note">Blocked: the team can clear it. Waiting on: someone outside the team must act first.</div>';
+  if (!rows.length) return '<h2>Stuck and waiting tasks</h2><div class="bf-note">No tasks are stuck or waiting.</div>';
+  return `<h2>Stuck and waiting tasks</h2><table class="bf-table"><tr><th>Site</th><th>Task</th><th>Status</th><th class="num">Weeks</th><th>Owner</th><th>Reason</th></tr>${rows.join('')}</table>`
+    + '<div class="bf-note">Stuck: the team can clear it. Waiting on others: someone outside the team must act first.</div>';
+}
+
+/** Pending points from each site's Scope table, with how long each has waited. */
+const SCOPE_ROWS_PER_SITE = 5;
+function scopeBlock(brief) {
+  const sites = brief.sites.filter((s) => !s.noData && s.scope?.found);
+  if (!sites.length) return '';
+  const lines = sites.map((s) => `<div class="bf-note"><b>${esc(s.code)}</b> — ${esc(s.scope.text)}</div>`).join('');
+  const rows = sites.flatMap((s) => {
+    const shown = s.scope.open.slice(0, SCOPE_ROWS_PER_SITE);
+    const more = s.scope.open.length - shown.length;
+    const out = shown.map((o) => `<tr><td><b>${esc(s.code)}</b></td><td class="num">${esc(o.no)}</td><td>${esc(o.scope)}</td>`
+      + `<td>${o.state === 'unreviewed' ? '<i>Not yet updated</i>' : esc(o.comment)}</td><td>${o.raised ? esc(fmtD(o.raised)) : '—'}</td>`
+      + `<td class="num${o.ageDays > 14 ? ' bf-late' : ''}">${o.ageDays ?? '—'}</td>`
+      + `<td>${o.tasks.length ? o.tasks.map((t) => `${esc(t.id)} (${esc(plainStatus(t.status) || '—')})`).join(', ') : '—'}</td></tr>`);
+    if (more > 0) out.push(`<tr><td><b>${esc(s.code)}</b></td><td colspan="6" class="bf-sub">and ${more} more scope point${more === 1 ? '' : 's'} (all are in the Excel export)</td></tr>`);
+    return out;
+  });
+  const table = rows.length
+    ? `<table class="bf-table"><tr><th>Site</th><th class="num">Scope no.</th><th>Scope item</th><th>What is pending</th><th>Raised</th><th class="num">Days waiting</th><th>Linked tasks</th></tr>${rows.join('')}</table>`
+    : '<div class="bf-note">No scope points are pending.</div>';
+  return `<h2>Scope</h2>${lines}${table}`
+    + '<div class="bf-note">A dash in the Scope table means nothing is left. Linked tasks are matched from the task name (for example "as per scope 4"), so check them.</div>';
 }
 
 function conclusionBlock(brief, conclusion, engineLines) {
@@ -205,7 +238,7 @@ function conclusionBlock(brief, conclusion, engineLines) {
   }
   const r = conclusion.result;
   const meta = conclusion.meta || {};
-  const verdictColour = { 'On track': 'green', 'At risk': 'amber', 'Will miss target': 'red', 'Cannot tell': 'grey' };
+  const verdictColour = { 'On track': 'green', 'Needs attention': 'amber', 'Will miss target': 'red', 'Cannot tell': 'grey' };
   const items = r.sites.map((s) =>
     `<li><span class="bf-chip bf-${verdictColour[s.verdict] || 'grey'}">${esc(s.verdict)}</span> <b>${esc(s.site)}</b> — ${esc(s.reason)}`
     + `${s.action ? `<div class="bf-act">Action: ${esc(s.action)}</div>` : ''}</li>`).join('');
@@ -252,16 +285,18 @@ export function renderBriefHTML(brief, conclusion, { engineLines = [], screen = 
 <div class="bf-meta">Run ${esc(fmtRun(brief.title.runAt))} · Workbook: ${esc(brief.title.workbook || '—')} · Sites tracked (${brief.title.siteCount}): <b>${esc(brief.title.sites.join(', '))}</b></div></div>
 ${warn}${warnings}${attentionBlock(brief)}
 <div class="bf-overall"><div><span class="bf-paceword bf-pace-${paceCls}">Overall: ${esc(p.word)}</span>
-<div class="bf-note">${p.ratio != null ? `Pace ${esc(p.ratio)} of plan, counting ${p.sitesCounted} of ${p.sitesTotal} site${p.sitesTotal === 1 ? '' : 's'} · ` : ''}${esc(num(brief.portfolio.overallPctByWeight))}% of work complete across ${brief.portfolio.sitesWithData} site${brief.portfolio.sitesWithData === 1 ? '' : 's'} with data</div>
-${p.excluded?.length ? `<div class="bf-note">Not counted in pace: ${p.excluded.map((e) => `${esc(e.code)} (${esc(e.reason)})`).join(', ')}</div>` : ''}
-<div class="bf-note">${t.groupsComplete} of ${t.groupsTotal} task groups finished · ${t.finished} of ${t.tasks} tasks done · ${t.wip} WIP · ${t.blocked + t.waiting} blocked or waiting</div></div>
+<div class="bf-note">${p.ratio != null ? `Work done is ${Math.round(p.ratio * 100)}% of what was expected by now (pace ${esc(p.ratio)}), counting ${p.sitesCounted} of ${p.sitesTotal} site${p.sitesTotal === 1 ? '' : 's'}` : esc(p.word)}${p.trend ? ` · ${esc(p.trend.text)}` : ''}</div>
+${p.softened ? '<div class="bf-note">Every counted site is forecast to finish by its target, so this reads Needs attention rather than Behind.</div>' : ''}${p.raised ? '<div class="bf-note">At least one counted site is Behind, so this is not On track.</div>' : ''}
+<div class="bf-note">${esc(num(brief.portfolio.overallPctByWeight))}% of the work is complete across ${brief.portfolio.sitesWithData} site${brief.portfolio.sitesWithData === 1 ? '' : 's'} with data · ${t.groupsComplete} of ${t.groupsTotal} task groups finished · ${t.finished} of ${t.tasks} tasks done · ${t.wip} in progress · ${t.blocked + t.waiting} stuck or waiting</div>
+${p.excluded?.length ? `<div class="bf-note">Not counted in pace: ${p.excluded.map((e) => `${esc(e.code)} (${esc(e.reason)})`).join(', ')}</div>` : ''}</div>
 <div class="bf-chart">${chartSVG(brief)}</div></div>
 <h2>Sites at a glance</h2>${sitesTable(brief)}
 ${groupsBlocks(brief)}
 ${prerequisitesBlock(brief)}
 ${blockedBlock(brief)}
+${scopeBlock(brief)}
 ${conclusionBlock(brief, conclusion, engineLines)}
-<div class="bf-foot">All figures are calculated by the app from the workbook. ${esc(p.basis)} Rating uses the tracker's red/amber/green rules.</div>
+<div class="bf-foot">All figures are calculated by the app from the workbook; only text marked AI-written was produced by an AI. <b>What the statuses mean.</b><ul class="bf-legend">${LEGEND.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></div>
 </div>`;
 }
 

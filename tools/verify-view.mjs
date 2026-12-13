@@ -67,7 +67,7 @@ const CONCL = {
   const html = V.renderBriefHTML(brief, null, { engineLines: lines });
   const has = (t) => html.includes(t);
   check('title block names the run, workbook and sites', has('Site progress brief') && has('16 Feb 2026, 09:30') && has('fixture.xlsx') && has('Sites tracked (1)') && has('<b>F-01</b>'));
-  check('overall status word and pace', has('Overall: Poor') && has('bf-pace-red') && has('Pace 0.61'));
+  check('overall status word and pace, in plain words', has('Overall: Behind') && has('bf-pace-red') && has('Work done is 61% of what was expected by now (pace 0.61)'));
   check('site table: groups finished 1 of 2', has('1 of 2'));
   check('site table: counts present', has('<td class="num">4</td><td class="num">2</td><td class="num">1</td><td class="num">1</td><td class="num">2</td>'));
   check('site table: completion 45.5', has('45.5'));
@@ -152,9 +152,9 @@ const CONCL = {
   const wb = X.buildBriefWorkbook(brief, CONCL, lines, XLSX);
   const back = XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array' });
   const aoa = (n) => XLSX.utils.sheet_to_json(back.Sheets[n], { header: 1, defval: '' });
-  check('six sheets', back.SheetNames.join('|') === 'Brief|Data warnings|Task groups|Prerequisites|Blocked and waiting|Conclusion', back.SheetNames.join('|'));
+  check('eight sheets', back.SheetNames.join('|') === 'Brief|Data warnings|Task groups|Prerequisites|Scope|Blocked and waiting|What the words mean|Conclusion', back.SheetNames.join('|'));
   const brf = aoa('Brief');
-  const siteRow = brf.find((r) => r[0] === 'F-01' && r[1] === 'RED');
+  const siteRow = brf.find((r) => r[0] === 'F-01' && r[1] === 'Behind');
   check('Brief sheet: site row with counts', !!siteRow && siteRow[3] === 4 && siteRow[4] === 2 && siteRow[5] === 1 && siteRow[6] === 1 && siteRow[7] === 2 && siteRow[8] === 45.5, JSON.stringify(siteRow));
   check('Brief sheet: groups finished', siteRow?.[2] === '1 of 2');
   check('Brief sheet: title block', brf.some((r) => r[0] === 'Run' && r[1] === '16 Feb 2026, 09:30') && brf.some((r) => r[0] === 'Workbook' && r[1] === 'fixture.xlsx'));
@@ -333,6 +333,86 @@ const CONCL = {
   const back2 = S.parseSessionFile(JSON.stringify(S.buildSessionFile(st))).state;
   const re = buildBrief(back2.model, { codes: back2.selection, now: new Date(back2.runAt), workbookName: back2.workbookName });
   check('a reloaded session keeps the ignored column and the warnings', V.renderBriefHTML(vb, null, { engineLines: engineSummary(vb) }) === V.renderBriefHTML(re, null, { engineLines: engineSummary(re) }));
+}
+
+
+/* ------------- 9. plain words, scope, legend, and the two lenses on the page ------------- */
+{
+  const { attachScope } = await import('../js/core/scope.js');
+  const vbuf = XLSX.write(variantWorkbook(XLSX, STATUS), { type: 'array', bookType: 'xlsx' });
+  const vwb = await readWorkbook({ name: 'variant.xlsx', arrayBuffer: async () => vbuf });
+  const vm = attachScope(dropMilestoneColumns(parseWorkbook(vwb)), vwb);
+  const vb = buildBrief(vm, { codes: ['F-01', 'F-03'], now: NOW, workbookName: 'variant.xlsx' });
+  const html = V.renderBriefHTML(vb, null, { engineLines: engineSummary(vb) });
+  const chips = [...html.matchAll(/<span class="bf-chip[^"]*">([^<]*)<\/span>/g)].map((m) => m[1]);
+
+  check('every status chip uses a plain word with a shape', chips.length >= 2 && chips.every((c) => /^(● On track|▲ Needs attention|■ Behind|—)$/.test(c)), JSON.stringify(chips));
+  check('no colour name is shown as a status anywhere on the page', !/>\s*(Green|Amber|Red)\s*</.test(html) && !/\bAmber\b/.test(html.replace(/<style[\s\S]*?<\/style>/, '')));
+  check('the colour is still there (the chips keep their colour classes)', html.includes('bf-chip bf-red') && html.includes('{background:#DC2626}') === false && V.BRIEF_CSS.includes('.bf-red{background:#DC2626}'));
+  check('wording is plain: In progress, Stuck, Waiting on others', html.includes('In progress') && html.includes('Stuck') && html.includes('Waiting on others') && !/\bWIP\b|\bBlocked\b/.test(html));
+  check('the site table shows progress AND time used, side by side', html.includes('% done') && html.includes('% of time used'));
+  check('the status gives its reason in numbers', /45\.5% done with 74\.5% of the time used \(pace 0\.61\)\. Forecast finish 21 Jun 2026|45\.5% done with 74\.5% of the time used \(pace 0\.61\)\. Forecast finish 2026-06-21/.test(html), html.match(/class="bf-why">[^<]*/)?.[0]);
+  check('forecast is shown in days early or late', /\(112 days late\)/.test(html));
+  check('the last three weeks of finishing are shown on a trustworthy grid', html.includes('Finished in the last 3 weeks: 0, 1, 0'));
+  check('the legend explains each status in numbers', html.includes('What the statuses mean') && /On track: at least 95%/.test(html) && /Needs attention: 85 to 94%/.test(html) && /Behind: forecast to finish more than 5 days after the target/.test(html) && /Expected progress is the share of the work/.test(html));
+  check('the old "Pace x of plan" jargon is gone', !/of plan\b/.test(html.replace(/\(pace/g, '')));
+
+  // Scope on the page
+  check('a Scope section is shown when a site has a Scope table', html.includes('<h2>Scope</h2>') && html.includes('3 scope items: 1 clear, 1 with a pending point, 1 not yet updated.'));
+  check('a pending point shows its text, raised date and days waiting', html.includes('Bld details in pending') && html.includes('20 Nov 2025') && /class="num bf-late">88</.test(html), html.match(/Wall details[\s\S]{0,260}/)?.[0]);
+  check('a not-yet-updated item is shown as such', html.includes('<i>Not yet updated</i>'));
+  check('cleared scope items are not listed', !html.includes('Foundations plan'));
+  check('the page says what a dash means and that links need checking', html.includes('A dash in the Scope table means nothing is left') && html.includes('so check them'));
+  check('a brief with no Scope table has no Scope section', !V.renderBriefHTML(buildBrief(model, { codes: ['F-01'], now: NOW }), null, { engineLines: [] }).includes('<h2>Scope</h2>'));
+  const many = JSON.parse(JSON.stringify(vb));
+  const f3 = many.sites.find((x) => x.code === 'F-03');
+  f3.scope.open = Array.from({ length: 8 }, (_, i) => ({ no: String(i), scope: `Item ${i}`, comment: 'WIP', state: 'pending', raised: '2026-01-01', ageDays: 3, tasks: [] }));
+  const mh = V.renderBriefHTML(many, null, { engineLines: [] });
+  check('a long scope list is capped on the page, and says where the rest is', (mh.match(/<td>Item \d<\/td>/g) || []).length === 5 && /and 3 more scope points \(all are in the Excel export\)/.test(mh));
+
+  // The agreed rule and the irregular grid, visibly
+  const early = await load();
+  early.sites[0].start = '2025-09-01'; early.sites[0].target = '2026-07-01';
+  const eh = V.renderBriefHTML(buildBrief(early, { codes: ['F-01'], now: NOW }), null, { engineLines: [] });
+  check('behind plan but forecast early reads Needs attention, and the page explains why', eh.includes('▲ Needs attention') && /so shown as Needs attention rather than Behind/.test(eh) && /\(10 days early\)/.test(eh));
+  check('and the overall line says so too', eh.includes('Overall: Needs attention') && /Every counted site is forecast to finish by its target/.test(eh));
+  const irr = await load();
+  irr.sites[0].detail.weeks[2].end = '2026-01-30';
+  const ih = V.renderBriefHTML(buildBrief(irr, { codes: ['F-01'], now: NOW }), null, { engineLines: [] });
+  check('an irregular grid says the forecast is average speed, in the table and the warning box', ih.includes('Average speed since start (weekly columns are not a week apart)') && ih.includes('12 days between W02 and W03') && !ih.includes('Finished in the last 3 weeks'));
+
+  // Trend on the page
+  const prevm = await load();
+  for (const t of prevm.sites[0].detail.tasks) t.weekly[5] = null;
+  for (const c of prevm.sites[0].detail.categories) c.weekly[5] = null;
+  prevm.sites[0].detail.tasks.find((t) => t.id === 'T020-02').weekly[4] = STATUS.NOT_STARTED;
+  const th = V.renderBriefHTML(buildBrief(model, { codes: ['F-01'], previousModel: prevm, now: NOW }), null, { engineLines: [] });
+  check('the overall line shows the trend against the previous file', /Pace was \d\.\d+ in the previous file and is 0\.61 now: (improving|slipping|steady)\./.test(th));
+
+  // Excel + Word
+  const wb = X.buildBriefWorkbook(vb, null, [], XLSX);
+  const back = XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array' });
+  const rows = (n) => XLSX.utils.sheet_to_json(back.Sheets[n], { header: 1, defval: '' });
+  const sc = rows('Scope');
+  check('Excel Scope sheet: a summary per site, then the pending points', sc.some((r) => r[0] === 'F-03' && /3 scope items: 1 clear/.test(r[1])) && sc.some((r) => r[0] === 'F-03' && r[1] === '1' && r[2] === 'Wall details' && r[3] === 'Pending' && r[4] === 'Bld details in pending' && r[6] === 88), JSON.stringify(sc.slice(0, 8)));
+  check('Excel Scope sheet marks a not-yet-updated item', sc.some((r) => r[3] === 'Not yet updated'));
+  check('Excel uses the plain status words', rows('Brief').some((r) => r[0] === 'F-01' && r[1] === 'Behind') && rows('Brief')[rows('Brief').findIndex((r) => r[0] === 'Site')].includes('Waiting on others'));
+  check('Excel has the legend sheet', rows('What the words mean').some((r) => /^On track: at least 95%/.test(r[0])));
+  check('Excel states the forecast in days early or late', rows('Brief').some((r) => r[0] === 'F-01' && /112 days late/.test(r[10])));
+  const rtf = X.buildBriefRTF(vb, null, []);
+  check('Word has the Scope section and the legend', rtf.includes('Scope') && rtf.includes('Bld details in pending') && rtf.includes('What the statuses mean') && rtf.includes('On track: at least 95%'));
+  check('Word uses plain headings', rtf.includes('Stuck and waiting tasks') && rtf.includes('Pending inputs (prerequisites)') && !rtf.includes('Blocked and waiting'));
+  check('Word stays balanced with the new sections', (rtf.match(/(?<!\\)\{/g) || []).length === (rtf.match(/(?<!\\)\}/g) || []).length);
+
+  // Escaping in the new fields
+  const EVIL = '<img src=x onerror=alert(1)>';
+  const evil = JSON.parse(JSON.stringify(vb));
+  const e3 = evil.sites.find((x) => x.code === 'F-03');
+  e3.scope.text = EVIL; e3.scope.open[0].scope = EVIL; e3.scope.open[0].comment = EVIL; e3.scope.open[0].tasks = [{ id: EVIL, status: EVIL }];
+  e3.statusReasons = [EVIL]; e3.statusNote = EVIL; e3.schedule.recentFinished = null; e3.schedule.forecastReliable = false; e3.schedule.forecastMethod = EVIL;
+  const evh = V.renderBriefHTML(evil, null, { engineLines: [] });
+  check('scope text, linked tasks, reasons and notes are all escaped', !/<img/i.test(evh) && evh.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  check('and in the printable document', !/<img/i.test(V.buildPrintHTML(evil, null, { engineLines: [] })));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

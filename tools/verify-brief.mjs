@@ -34,6 +34,9 @@ global.window = { XLSX };
 const { readWorkbook, parseWorkbook, STATUS } = await import('../js/core/parser.js');
 const { buildBrief, overallPace, engineSummary, PACE_BANDS, STALE_DAYS } = await import('../js/core/brief.js');
 const { dropMilestoneColumns, unregisteredSheets, otherProblems } = await import('../js/core/normalise.js');
+const { irregularWeeks, calendarForecast, scheduleRating, combineStatus } = await import('../js/core/schedule.js');
+const { parseScopeRows, attachScope, scopeNumbersIn, scopeSummary } = await import('../js/core/scope.js');
+const { statusWord, plainStatus, LEGEND } = await import('../js/core/words.js');
 
 let pass = 0, fail = 0;
 const failures = [];
@@ -133,7 +136,7 @@ const NOW = new Date(2026, 1, 16, 9, 30);   // Mon 16 Feb 2026, local
   const model = await fixture();
   const b = buildBrief(model, { now: NOW });                 // both register sites
   const p = b.portfolio.pace;
-  check('overall word is Poor at 0.61', p.word === 'Poor', p.word);
+  check('overall word is Behind at 0.61 (forecast is late too)', p.word === 'Behind', p.word);
   check('pace ratio 0.61', near(p.ratio, 0.61), String(p.ratio));
   check('expected weight 8.2, done 5', near(p.expectedWeight, 8.2, 0.05) && p.doneWeight === 5, JSON.stringify(p));
   check('pace is RED', p.rag === 'RED');
@@ -147,16 +150,16 @@ const NOW = new Date(2026, 1, 16, 9, 30);   // Mon 16 Feb 2026, local
 
   // Band edges, using stand-in sites so the cut-offs themselves are tested.
   const mk = (done, tElapsed) => ({ noData: false, submitted: false, totalWeight: 100, doneWeight: done, timeElapsed: tElapsed });
-  check('exactly 0.95 is Good', overallPace([mk(47.5, 50)]).word === 'Good');
-  check('just under 0.95 is Decent', overallPace([mk(47.4, 50)]).word === 'Decent');
-  check('exactly 0.85 is Decent', overallPace([mk(42.5, 50)]).word === 'Decent');
-  check('just under 0.85 is Poor', overallPace([mk(42.4, 50)]).word === 'Poor');
+  check('exactly 0.95 is On track', overallPace([mk(47.5, 50)]).word === 'On track');
+  check('just under 0.95 is Needs attention', overallPace([mk(47.4, 50)]).word === 'Needs attention');
+  check('exactly 0.85 is Needs attention', overallPace([mk(42.5, 50)]).word === 'Needs attention');
+  check('just under 0.85 is Behind (no forecast to soften it)', overallPace([mk(42.4, 50)]).word === 'Behind');
   check('bands are the full app\'s', PACE_BANDS.good === 0.95 && PACE_BANDS.decent === 0.85);
   // Pooled across sites: a big late site outweighs a small early one.
   const big = { noData: false, submitted: false, totalWeight: 900, doneWeight: 300, timeElapsed: 50 };   // expects 450
   const small = { noData: false, submitted: false, totalWeight: 100, doneWeight: 100, timeElapsed: 50 }; // expects 50
   const pooled = overallPace([big, small]);
-  check('pace is pooled by weight, not averaged per site', near(pooled.ratio, 0.8) && pooled.word === 'Poor', JSON.stringify(pooled));
+  check('pace is pooled by weight, not averaged per site', near(pooled.ratio, 0.8) && pooled.word === 'Behind', JSON.stringify(pooled));
   check('a submitted site is left out of pace', overallPace([{ ...small, submitted: true }, big]).measurableSites === 1);
   check('all sites submitted reads Complete', overallPace([{ ...small, submitted: true }]).word === 'Complete');
   check('nothing measurable is stated, not guessed', overallPace([{ noData: true }]).word === 'Not measurable');
@@ -233,9 +236,9 @@ const NOW = new Date(2026, 1, 16, 9, 30);   // Mon 16 Feb 2026, local
   const b = buildBrief(model, { codes: ['F-01'], now: NOW });
   const lines = engineSummary(b);
   const text = lines.join(' ');
-  check('fallback states the pace', /poor/.test(lines[0]) && /0\.61/.test(lines[0]), lines[0]);
+  check('fallback states the overall status and how far along', /behind/.test(lines[0]) && /61%/.test(lines[0]), lines[0]);
   check('fallback names the site and its forecast gap', /F-01/.test(text) && /days after the 2026-03-01 target/.test(text), text);
-  check('fallback counts stuck tasks', /2 tasks blocked or waiting/.test(text), text);
+  check('fallback counts stuck tasks', /2 tasks stuck or waiting/.test(text), text);
   check('fallback counts pending prerequisites', /1 prerequisite pending/.test(text), text);
   check('fallback does not advise', !/should|recommend|reallocate/i.test(text), text);
   check('fallback of a one-site brief does not mention other sites', !/F-02/.test(text));
@@ -363,6 +366,184 @@ const NOW = new Date(2026, 1, 16, 9, 30);   // Mon 16 Feb 2026, local
   const empty = { sites: [{ code: 'X', detail: { weeks: [{ label: 'Submission', end: '2026-01-01' }], tasks: [{ weekly: ['Not started'] }], categories: [] } }] };
   dropMilestoneColumns(empty);
   check('a sheet whose only column is a milestone ends with no weeks, not a crash', empty.sites[0].detail.weeks.length === 0);
+}
+
+
+/* ------------- 11. plain words, the agreed status rule, and not trusting a bad forecast ------------- */
+{
+  check('status words are plain', statusWord('GREEN') === 'On track' && statusWord('AMBER') === 'Needs attention' && statusWord('RED') === 'Behind');
+  check('no status word is a colour name', !['GREEN', 'AMBER', 'RED'].some((c) => ['On track', 'Needs attention', 'Behind'].some((w) => w.toUpperCase() === c)));
+  check('task statuses are plain', plainStatus('WIP') === 'In progress' && plainStatus('Blocked') === 'Stuck' && plainStatus('Waiting on') === 'Waiting on others' && plainStatus('Finished') === 'Done');
+  check('the legend explains all three statuses and "expected progress"', LEGEND.length === 4 && /^On track/.test(LEGEND[0]) && /^Needs attention/.test(LEGEND[1]) && /^Behind/.test(LEGEND[2]) && /Expected progress/.test(LEGEND[3]));
+
+  // The schedule rating, case by case
+  const r = (spi, v, sub = false) => scheduleRating({ spi, varianceDays: v, submitted: sub, engineRag: 'GREEN' });
+  check('pace 0.95+ and not late is On track', r(0.97, -3).rag === 'GREEN' && r(0.95, 0).rag === 'GREEN');
+  check('pace 0.85 to 0.94 is Needs attention', r(0.9, 0).rag === 'AMBER' && r(0.85, -2).rag === 'AMBER');
+  check('forecast up to 5 days late is Needs attention at pace 0.85+', r(0.9, 5).rag === 'AMBER');
+  check('forecast more than 5 days late is Behind, whatever the pace', r(0.9, 6).rag === 'RED' && r(0.99, 8).rag === 'RED');
+  const soft = r(0.78, -6);
+  check('AGREED RULE: behind plan but forecast on time is Needs attention', soft.rag === 'AMBER' && soft.softened === true);
+  check('on the target date counts as on time', r(0.78, 0).rag === 'AMBER');
+  check('behind plan and forecast late is Behind', r(0.78, 3).rag === 'RED' && r(0.78, 3).softened === false);
+  check('behind plan with NO forecast is Behind (nothing to soften it)', r(0.78, null).rag === 'RED');
+  check('pace unknown is Needs attention', r(null, 0).rag === 'AMBER');
+  check('a submitted site keeps the engine rating', scheduleRating({ spi: 0.5, varianceDays: 40, submitted: true, engineRag: 'GREEN' }).rag === 'GREEN');
+  check('combine: schedule red makes the site red', combineStatus({ schedule: 'RED', scope: 'GREEN', constraints: 'GREEN', resources: 'GREEN', quality: 'GREEN' }) === 'RED');
+  check('combine: any amber makes it amber, red elsewhere does not make it red', combineStatus({ schedule: 'GREEN', scope: 'GREEN', constraints: 'RED', resources: 'GREEN', quality: 'GREEN' }) === 'AMBER');
+  check('combine: all green is green', combineStatus({ schedule: 'GREEN', scope: 'GREEN', constraints: 'GREEN', resources: 'GREEN', quality: 'GREEN' }) === 'GREEN');
+
+  // Irregular week columns
+  const wk = (...ends) => ends.map((end, i) => ({ label: `W${i + 1}`, end }));
+  check('columns a week apart are regular', !irregularWeeks(wk('2026-01-04', '2026-01-11', '2026-01-18')).irregular);
+  check('5 and 10 days apart are still accepted', !irregularWeeks(wk('2026-01-01', '2026-01-06', '2026-01-16')).irregular);
+  check('4 days apart is irregular', irregularWeeks(wk('2026-01-01', '2026-01-05')).irregular);
+  check('11 days apart is irregular', irregularWeeks(wk('2026-01-01', '2026-01-12')).irregular);
+  const bad = irregularWeeks([{ label: 'W01', end: '2026-07-01' }, { label: 'W20', end: '2026-11-30' }, { label: 'W21', end: '2026-12-04' }]);
+  check('the worst gap is named', bad.irregular && bad.worst.days === 152 && bad.worst.from === 'W01' && bad.worst.to === 'W20' && bad.count === 2, JSON.stringify(bad));
+  check('a single column cannot be irregular', !irregularWeeks(wk('2026-01-04')).irregular && !irregularWeeks([]).irregular);
+
+  // Calendar forecast
+  const cf = calendarForecast({ start: '2026-03-02', statusDate: '2026-12-04', target: '2026-12-24', finished: 12, remaining: 3 });
+  check('average-speed forecast: 12 done in 39.6 weeks, 3 left, needs 10 more weeks', cf.weeksNeeded === 10 && cf.rate === 0.3 && cf.forecastDate === '2027-02-12' && cf.varianceDays === 50, JSON.stringify(cf));
+  check('nothing left means finished at the status date', calendarForecast({ start: '2026-01-01', statusDate: '2026-02-01', target: '2026-03-01', finished: 5, remaining: 0 }).forecastDate === '2026-02-01');
+  check('no start date, or nothing finished yet, gives no forecast', calendarForecast({ start: null, statusDate: '2026-02-01', target: null, finished: 5, remaining: 2 }) === null && calendarForecast({ start: '2026-01-01', statusDate: '2026-02-01', target: null, finished: 0, remaining: 2 }) === null);
+
+  // In a real brief
+  const base = await fixture();
+  const bs = buildBrief(base, { codes: ['F-01'], now: NOW }).sites[0];
+  check('regular weekly columns: the engine forecast is used and trusted', bs.schedule.forecastReliable === true && bs.schedule.forecastMethod === 'throughput' && bs.schedule.forecastDate === '2026-06-21' && bs.schedule.varianceDays === 112, JSON.stringify(bs.schedule));
+  check('the last three weeks of finishing are shown', JSON.stringify(bs.schedule.recentFinished) === '[0,1,0]');
+  check('status is Behind, in plain words, with its numbers', bs.overall === 'RED' && bs.statusWord === 'Behind' && /45\.5% done with 74\.5% of the time used \(pace 0\.61\)/.test(bs.statusReasons[0]) && /112 days after the target/.test(bs.statusReasons[0]), bs.statusReasons[0]);
+  check('other reasons are plain too', bs.statusReasons.some((x) => /2 tasks stuck or waiting and 1 input still outstanding/.test(x)));
+  check('the full tracker\'s own rating is kept alongside', bs.overallEngine === 'RED' && bs.statusNote === null);
+
+  const irr = await fixture();
+  irr.sites[0].detail.weeks[2].end = '2026-01-30';
+  const is = buildBrief(irr, { codes: ['F-01'], now: NOW }).sites[0];
+  check('irregular columns: the forecast switches to average speed since start', is.schedule.forecastReliable === false && is.schedule.forecastMethod === 'average speed since start' && is.schedule.forecastDate === '2026-04-19' && is.schedule.varianceDays === 49, JSON.stringify(is.schedule));
+  check('and the page says why', is.warnings.some((w) => w.id === 'WEEKS' && /12 days between W02 and W03/.test(w.text) && /average speed since the site started/.test(w.text)));
+  check('the recent-finishing rate is not shown for a grid it cannot be trusted on', is.schedule.recentFinished === null);
+
+  const early = await fixture();
+  early.sites[0].start = '2025-09-01'; early.sites[0].target = '2026-07-01';
+  const es = buildBrief(early, { codes: ['F-01'], now: NOW }).sites[0];
+  check('AGREED RULE in a brief: behind plan, forecast 10 days early, reads Needs attention (the full tracker says Behind)', es.overall === 'AMBER' && es.overallEngine === 'RED' && es.schedule.varianceDays === -10 && es.spiProxy === 0.82, JSON.stringify([es.overall, es.overallEngine, es.schedule.varianceDays, es.spiProxy]));
+  check('and it explains the softening', /pace 0\.82\) but forecast to finish 10 days before the target, so shown as Needs attention rather than Behind/.test(es.statusNote), es.statusNote);
+  const late = await fixture();
+  late.sites[0].start = '2025-09-01'; late.sites[0].target = '2026-05-01';
+  check('the same site with a late forecast is Behind', buildBrief(late, { codes: ['F-01'], now: NOW }).sites[0].overall === 'RED');
+
+  // Overall status: the same rule, pooled
+  const mk = (code, done, te, v, overall = 'RED') => ({ code, noData: false, submitted: false, totalWeight: 100, doneWeight: done, timeElapsed: te, schedule: { varianceDays: v }, overall, warnings: [] });
+  const allEarly = overallPace([mk('A', 40, 60, -5), mk('B', 45, 60, -2)]);
+  check('overall: behind plan but every site forecast on time reads Needs attention', allEarly.word === 'Needs attention' && allEarly.softened === true && allEarly.band === 'RED' && /rather than Behind/.test(allEarly.basis), JSON.stringify(allEarly));
+  check('overall: one late site keeps it Behind', overallPace([mk('A', 40, 60, -5), mk('B', 45, 60, 4)]).word === 'Behind');
+  check('overall: one unknown forecast keeps it Behind', overallPace([mk('A', 40, 60, -5), mk('B', 45, 60, null)]).word === 'Behind');
+  const raised = overallPace([mk('A', 58, 60, -5, 'GREEN'), mk('B', 58, 60, 9, 'RED')]);
+  check('overall: on pace but one site Behind is not On track', raised.band === 'GREEN' && raised.word === 'Needs attention' && raised.raised === true && /not On track/.test(raised.basis), JSON.stringify(raised));
+  check('overall: on pace and nothing Behind is On track', overallPace([mk('A', 58, 60, -5, 'GREEN')]).word === 'On track');
+  check('the overall basis is in plain words with the percentage', /Work done is 67% of the progress expected by now \(pace 0\.67\)/.test(overallPace([mk('A', 40, 60, 3)]).basis), overallPace([mk('A', 40, 60, 3)]).basis);
+
+  // Trend against last week's file
+  const prev = await fixture();
+  for (const t of prev.sites[0].detail.tasks) t.weekly[5] = null;
+  for (const c of prev.sites[0].detail.categories) c.weekly[5] = null;
+  prev.sites[0].detail.tasks.find((t) => t.id === 'T020-02').weekly[4] = STATUS.NOT_STARTED;
+  const tb = buildBrief(base, { codes: ['F-01'], previousModel: prev, now: NOW });
+  const tr = tb.portfolio.pace.trend;
+  check('with a previous file, the pace trend is given', !!tr && typeof tr.before === 'number' && tr.now === 0.61 && tr.before < tr.now, JSON.stringify(tr));
+  check('and says which way it is going, in words', /Pace was \d\.\d+ in the previous file and is 0\.61 now: (improving|slipping|steady)\./.test(tr?.text || ''), tr?.text);
+  check('no previous file, no trend', buildBrief(base, { codes: ['F-01'], now: NOW }).portfolio.pace.trend === undefined);
+  check('the trend reaches the plain-language summary', engineSummary(tb)[0].includes('Pace was'));
+
+  // Duplicate task IDs
+  const dup = await fixture();
+  dup.sites[0].detail.tasks[3].id = dup.sites[0].detail.tasks[2].id;
+  const dw = buildBrief(dup, { codes: ['F-01'], now: NOW }).sites[0].warnings.find((w) => w.id === 'DUP-ID');
+  check('a task ID used twice is flagged, with the ID and the fix', !!dw && /T020-01 is used by more than one task/.test(dw.text) && /Give each task its own ID/.test(dw.text), dw?.text);
+  check('the warning names the ID, not the task names', !/Walls|Foundations|Modelling/.test(dw?.text || ''));
+  check('a clean sheet has no duplicate-ID warning', !bs.warnings.some((w) => w.id === 'DUP-ID'));
+}
+
+/* ------------- 12. the Scope table ------------- */
+{
+  const T = (y, m, d) => new Date(y, m - 1, d);
+  const rows = [
+    ['TABLE 2 - SCOPE'],
+    ['Sl.NO', 'Scope', 'Comments', 'Raised date'],
+    [0, 'Foundations plan', '-', null],
+    [1, 'Wall details', 'Bld details in pending', T(2025, 11, 20)],
+    ['2', 'Roof', null, null],
+    [3, null, null, null],
+    [4, 'Pipe routing', 'WIP', '02.12.26'],
+    [5, 'Drainage', '\u2013', null],
+    [], [], [],
+    ['TABLE 3 - SOMETHING ELSE'], ['x', 'Scope', 'Comments'], [9, 'must not be read', 'pending'],
+  ];
+  const items = parseScopeRows(rows);
+  check('the Scope table is found by its Scope and Comments headings', Array.isArray(items) && items.length === 5, String(items?.length));
+  check('a numbered spare slot with no scope text is ignored', !items.some((i) => i.no === '3'));
+  check('a dash means nothing is left', items.find((i) => i.no === '0').state === 'clear' && items.find((i) => i.no === '0').comment === '-');
+  check('a long dash counts too', items.find((i) => i.no === '5').state === 'clear');
+  check('any other comment is a pending point', items.find((i) => i.no === '1').state === 'pending' && items.find((i) => i.no === '4').state === 'pending');
+  check('no comment at all means not yet updated', items.find((i) => i.no === '2').state === 'unreviewed' && items.find((i) => i.no === '2').comment === '');
+  check('raised dates are read, as dates and as day-first text', items.find((i) => i.no === '1').raised === '2025-11-20' && items.find((i) => i.no === '4').raised === '2026-12-02', JSON.stringify(items.map((i) => i.raised)));
+  check('a cleared item carries no raised date', items.find((i) => i.no === '0').raised === null);
+  check('numbers written as numbers or text both work', items.map((i) => i.no).join() === '0,1,2,4,5');
+  check('reading stops at the next table', !items.some((i) => /must not be read/.test(i.scope)));
+  check('a sheet with no such table gives null', parseScopeRows([['a', 'b'], ['Scope item', 'Status', 'Type']]) === null);
+  check('the full tracker\'s own scope table (Status, not Comments) is not mistaken for this one', parseScopeRows([['Scope item', 'Status', 'Raised'], ['x', 'Confirmed', null]]) === null);
+
+  const n = scopeNumbersIn;
+  check('"scope 5 & 6,7" links rows 5, 6 and 7', n('Changes update as per scope 5 & 6,7').join() === '5,6,7');
+  check('"scope 4" and "SCOPE 4" link row 4', n('Changes update as per scope 4').join() === '4' && n('Changes update as per SCOPE 4').join() === '4');
+  check('"scope 1 and 2" links 1 and 2', n('as per scope 1 and 2').join() === '1,2');
+  check('a task that only says "scope" with no number links nothing', n('Confirm Revit families available for scope').length === 0 && n('Changes update').length === 0);
+
+  // Into a brief
+  const model = await fixture();
+  model.sites[0].detail.tasks.find((t) => t.id === 'T020-04').name = 'Changes update as per scope 1';
+  model.sites[0].detail.tasks.find((t) => t.id === 'T020-03').name = 'Changes update as per scope 4 & 2';
+  attachScope(model, { sheets: [{ name: model.sites[0].detail.sheetName, rows }] });
+  check('attachScope puts the items on the site', model.sites[0].detail.scopeFound === true && model.sites[0].detail.scopeItems.length === 5);
+  const sb = buildBrief(model, { codes: ['F-01'], now: NOW }).sites[0].scope;
+  check('scope counts: 5 items, 2 clear, 2 pending, 1 not yet updated', sb.found && sb.counts.total === 5 && sb.counts.clear === 2 && sb.counts.pending === 2 && sb.counts.unreviewed === 1, JSON.stringify(sb.counts));
+  const row1 = sb.open.find((o) => o.no === '1');
+  check('a pending point has its age in days (raised 20 Nov, run 16 Feb = 88)', row1.ageDays === 88, String(row1.ageDays));
+  check('a raised date after the run date gives no age, not a negative one', sb.open.find((o) => o.no === '4').raised === '2026-12-02' && sb.open.find((o) => o.no === '4').ageDays === null);
+  check('a task named "as per scope 1" is linked to scope row 1, with its status', row1.tasks.length === 1 && row1.tasks[0].id === 'T020-04' && row1.tasks[0].status === 'WIP', JSON.stringify(row1.tasks));
+  check('"scope 4 & 2" links to both rows', sb.open.find((o) => o.no === '4').tasks[0].id === 'T020-03' && sb.open.find((o) => o.no === '2').tasks[0].id === 'T020-03');
+  check('cleared items are counted but not listed', !sb.open.some((o) => o.state === 'clear'));
+  check('a not-yet-updated item is listed as such', sb.open.find((o) => o.no === '2').state === 'unreviewed' && sb.open.find((o) => o.no === '2').comment === '');
+  check('the summary sentence is plain', sb.text === '5 scope items: 2 clear, 2 with a pending point, 1 not yet updated.', sb.text);
+  check('scope does not change the status', buildBrief(model, { codes: ['F-01'], now: NOW }).sites[0].overall === buildBrief(await fixture(), { codes: ['F-01'], now: NOW }).sites[0].overall);
+
+  // Against last week's file
+  const prev = await fixture();
+  const prevRows = [
+    ['Sl.NO', 'Scope', 'Comments', 'Raised date'],
+    [0, 'Foundations plan', 'Bld plans is pending', T(2026, 11, 1)],
+    [1, 'Wall details', 'Bld details in pending', T(2025, 11, 20)],
+    [2, 'Roof', '-', null],
+    [5, 'Drainage', 'WIP', T(2026, 11, 25)],
+  ];
+  attachScope(prev, { sheets: [{ name: prev.sites[0].detail.sheetName, rows: prevRows }] });
+  const cmp = buildBrief(model, { codes: ['F-01'], previousModel: prev, now: NOW }).sites[0].scope;
+  check('new scope since the previous file is listed (row 4)', cmp.change.new.join() === '4', JSON.stringify(cmp.change));
+  check('items cleared since the previous file are listed (rows 0 and 5)', cmp.change.cleared.join() === '0,5', JSON.stringify(cmp.change));
+  check('items reopened since the previous file are listed (row 2 was clear)', cmp.change.reopened.join() === '2', JSON.stringify(cmp.change));
+  check('the summary says so in words', /Since the previous file: 1 new \(4\), 2 cleared \(0, 5\), 1 reopened \(2\)\./.test(cmp.text), cmp.text);
+  check('without a previous file there is no change section', sb.change === null && !/Since the previous file/.test(sb.text));
+  const same = buildBrief(model, { codes: ['F-01'], previousModel: model, now: NOW }).sites[0].scope;
+  check('against an identical file it says no change', /Since the previous file: no change\./.test(same.text));
+
+  // Privacy: scope text is screened like the rest
+  const dirty = await fixture();
+  attachScope(dirty, { sheets: [{ name: dirty.sites[0].detail.sheetName, rows: [['Sl.NO', 'Scope', 'Comments', 'Raised date'], [0, 'Review with John Smith', 'WIP', null]] }] });
+  const pb = buildBrief(dirty, { codes: ['F-01'], now: NOW });
+  check('a name-like phrase in the Scope table is flagged, by location only', pb.sites[0].privacy.flagged && pb.sites[0].privacy.locations.includes('Scope row 0') && !JSON.stringify(pb.sites[0].privacy).includes('John Smith'), JSON.stringify(pb.sites[0].privacy));
+  check('a site without a Scope table is not an error', buildBrief(await fixture(), { codes: ['F-01'], now: NOW }).sites[0].scope.found === false);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

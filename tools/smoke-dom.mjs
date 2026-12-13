@@ -183,7 +183,7 @@ click(btn('Generate brief'));
 const page = await waitFor(() => $('#brief-page'));
 check('the brief appears', !!page);
 const pt = page.textContent.replace(/\s+/g, ' ');
-check('title block, overall status and site are there', /Site progress brief/.test(pt) && /Overall: Poor/.test(pt) && /F-01/.test(pt));
+check('title block, overall status and site are there', /Site progress brief/.test(pt) && /Overall: Behind/.test(pt) && /F-01/.test(pt));
 check('task groups and counts are there', /Modelling/.test(pt) && /1 of 2/.test(pt));
 check('prerequisite and blocked task are there', /P02/.test(pt) && /Ceiling void zones not confirmed/.test(pt));
 check('without AI the page shows the calculated summary', /Calculated, no AI/.test(pt));
@@ -240,7 +240,7 @@ check('the key went in a header, not the body or URL', fetchCalls[0].opts.header
 check('the request went to the chosen model', fetchCalls[0].url.includes('model-x'));
 check('the conclusion is on the page, labelled AI-written with the model', /AI-written · model-x/.test(pt2) && /clear its stuck tasks first/.test(pt2));
 check('the verdict and action are shown', /Will miss target/.test(pt2) && /Clear the two stuck tasks/.test(pt2));
-check('the calculated figures are still there beside it', /Overall: Poor/.test(pt2) && /Calculated/.test(pt2));
+check('the calculated figures are still there beside it', /Overall: Behind/.test(pt2) && /Calculated/.test(pt2));
 check('the usage meter recorded the call', /Calls made/.test(bodyText()) && AI && true);
 check('the button now offers a redo', !!btn('Redo AI conclusion'));
 
@@ -266,7 +266,7 @@ fetchHandler = () => mkRes(503, { error: { message: 'busy' } });
 click(btn('Redo AI conclusion'));
 await waitFor(() => /could not be made/.test(bodyText()), 6000);
 check('overload retried, then failed clearly', fetchCalls.length === 5 && /could not be made/.test(bodyText()) && /overloaded/i.test(bodyText()), `${fetchCalls.length} calls`);
-check('the rest of the page is unaffected by the failure', /Overall: Poor/.test($('#brief-page').textContent) && !!btn('PDF'));
+check('the rest of the page is unaffected by the failure', /Overall: Behind/.test($('#brief-page').textContent) && !!btn('PDF'));
 fetchCalls = [];
 fetchHandler = () => mkRes(401, { error: { message: 'bad key' } });
 click(btn('Redo AI conclusion'));
@@ -385,6 +385,17 @@ check('the brief names the wrong-site risk on the page', /Sheet header code = F-
 check('pace says it rests on 1 of 2 sites and who was left out', /counting 1 of 2 sites/.test(vp.textContent) && /Not counted in pace: F-03/.test(vp.textContent), vp.textContent.match(/Pace[^·]*/)?.[0]);
 check('F-03 reads its real last week, not the milestone column', /W05/.test(vp.textContent) && !/Submission · /.test(vp.textContent));
 check('a tab with no register row does not appear in the brief', !/F-09/.test(vp.textContent));
+const rowF01 = [...document.querySelectorAll('table.t tbody tr')].find((r) => /F-01/.test(r.textContent));
+check('the read step shows that the Scope table was read, per site', /Scope read: 3 items/.test(rowF03?.textContent || ''), rowF03?.textContent);
+check('and warns where a data sheet has none', /No Scope table/.test(rowF01?.textContent || ''), rowF01?.textContent);
+check('the brief has a Scope section with the pending points and days waiting', /Scope/.test(vp.querySelector('h2:nth-of-type(1)')?.textContent || '') || /Days waiting/.test(vp.textContent));
+check('the pending scope point is on the page', /Bld details in pending/.test(vp.textContent) && /Not yet updated/.test(vp.textContent));
+check('the page explains what the statuses mean', /What the statuses mean/.test(vp.textContent) && /On track: at least 95%/.test(vp.textContent));
+const chipTexts = [...vp.querySelectorAll('.bf-chip')].map((c) => c.textContent.trim());
+check('every status chip is a plain word with a shape (no colour names)', chipTexts.length > 0 && chipTexts.every((c) => /^(● On track|▲ Needs attention|■ Behind|—)$/.test(c)), JSON.stringify(chipTexts));
+check('the chips still carry colour', !!vp.querySelector('.bf-chip.bf-red, .bf-chip.bf-amber, .bf-chip.bf-green'));
+check('wording is plain: In progress, Stuck, Waiting on others (no WIP, Blocked, Amber)', /In progress/.test(vp.textContent) && /Waiting on others/.test(vp.textContent) && !/\bWIP\b|\bBlocked\b|\bAmber\b/.test(vp.textContent));
+
 
 /* ======================= nothing about a site is persisted ======================= */
 const stored = JSON.stringify({ ...window.localStorage }) + JSON.stringify({ ...window.sessionStorage });

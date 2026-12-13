@@ -16,6 +16,7 @@
 
 import { downloadBlob } from './util.js';
 import { buildPrintHTML, fmtD, fmtRun } from './briefview.js';
+import { statusWord, plainStatus, LEGEND } from './words.js';
 
 const stamp = (brief) => brief.title.reportDate || new Date().toISOString().slice(0, 10);
 const nv = (v) => (v == null ? '' : v);
@@ -45,42 +46,52 @@ export function conclusionLines(brief, conclusion, engineLines) {
   return out;
 }
 
+const varianceWords = (v) => (v > 0 ? `${v} day${v === 1 ? '' : 's'} late` : v < 0 ? `${-v} day${v === -1 ? '' : 's'} early` : 'on target');
 const sitesRows = (brief) => brief.sites.map((s) => {
-  if (s.noData) return [s.code, 'No data', '', '', '', '', '', '', '', s.reason, ''];
+  if (s.noData) return [s.code, 'No data', '', '', '', '', '', '', '', '', s.reason, ''];
   const sc = s.schedule;
+  const how = !sc.forecastReliable && sc.forecastMethod ? ' (average speed since start; weekly columns are not a week apart)' : '';
   return [
-    s.code, s.overall, `${s.groups.complete} of ${s.groups.total}`,
+    s.code, statusWord(s.overall), `${s.groups.complete} of ${s.groups.total}`,
     s.counts.finished, s.counts.wip, s.counts.blocked, s.counts.waiting, s.counts.notStarted,
-    s.pctByWeight,
-    `Target ${fmtD(sc.target)}; ${sc.forecastDate ? `forecast ${fmtD(sc.forecastDate)} (${sc.varianceDays > 0 ? '+' : ''}${nv(sc.varianceDays)} d)` : 'no forecast'}`,
+    s.pctByWeight, nv(s.timeElapsed),
+    `Target ${fmtD(sc.target)}; ${sc.forecastDate ? `forecast ${fmtD(sc.forecastDate)}${sc.varianceDays != null ? ` (${varianceWords(sc.varianceDays)})` : ''}${how}` : 'no forecast'}`,
     s.movement?.comparable ? `${s.movement.percentChange > 0 ? '+' : ''}${s.movement.percentChange} pts` : '',
   ];
 });
-const SITES_HEAD = ['Site', 'Rating', 'Task groups finished', 'Done', 'WIP', 'Blocked', 'Waiting on', 'Not started', '% done', 'Target / forecast', 'Since last week'];
+const SITES_HEAD = ['Site', 'Status', 'Task groups finished', 'Done', 'In progress', 'Stuck', 'Waiting on others', 'Not started', '% done', '% of time used', 'Target and forecast', 'Since last week'];
 
-const progressRows = (brief) => brief.portfolio.chart.map((c) => [c.code, c.pctByWeight, c.submitted ? 'submitted' : nv(c.timeElapsed), c.rag || '']);
-const PROGRESS_HEAD = ['Site', '% of work complete', '% of time used', 'Rating'];
+const progressRows = (brief) => brief.portfolio.chart.map((c) => [c.code, c.pctByWeight, c.submitted ? 'submitted' : nv(c.timeElapsed), c.rag ? statusWord(c.rag) : '']);
+const PROGRESS_HEAD = ['Site', '% of work complete', '% of time used', 'Status'];
 
 const groupRows = (brief) => brief.sites.filter((s) => !s.noData).flatMap((s) =>
   s.groups.rows.map((g) => [s.code, g.name, g.done, g.wip, g.blocked, g.waiting, g.notStarted, g.pending, g.complete ? 'Yes' : '']));
-const GROUP_HEAD = ['Site', 'Task group', 'Done', 'WIP', 'Blocked', 'Waiting on', 'Not started', 'Pending', 'Group finished'];
+const GROUP_HEAD = ['Site', 'Task group', 'Done', 'In progress', 'Stuck', 'Waiting on others', 'Not started', 'Pending', 'Group finished'];
 
 const preqRows = (brief) => brief.sites.filter((s) => !s.noData).flatMap((s) => [
   ...s.prerequisites.pending.map((p) => [s.code, p.id, p.name, nv(p.provider), nv(p.byWeek), nv(p.status), (p.neededFor || []).join(', ')]),
   ...s.prerequisites.notTracked.map((p) => [s.code, p.id, p.name, nv(p.provider), '', 'No record for this site (status unknown)', '']),
 ]);
-const PREQ_HEAD = ['Site', 'ID', 'Prerequisite', 'From', 'Needed by week', 'Status', 'Needed for tasks'];
+const PREQ_HEAD = ['Site', 'ID', 'Input needed', 'From', 'Needed by week', 'Status', 'Needed for tasks'];
 
 const blockedRows = (brief) => brief.sites.filter((s) => !s.noData).flatMap((s) => s.blocked.map((t) => [
-  s.code, t.taskId, t.name, nv(t.group), t.status, nv(t.weeksStuck), nv(t.resource), t.reason || 'No log entry', nv(t.waitingOn)]));
+  s.code, t.taskId, t.name, nv(t.group), plainStatus(t.status), nv(t.weeksStuck), nv(t.resource), t.reason || 'No log entry', nv(t.waitingOn)]));
 const BLOCKED_HEAD = ['Site', 'Task', 'Name', 'Group', 'Status', 'Weeks', 'Owner', 'Reason', 'Waiting on'];
+
+const scopeRows = (brief) => brief.sites.filter((x) => !x.noData && x.scope?.found).flatMap((x) => x.scope.open.map((o) => [
+  x.code, o.no, o.scope, o.state === 'unreviewed' ? 'Not yet updated' : 'Pending', o.comment, o.raised ? fmtD(o.raised) : '', nv(o.ageDays),
+  o.tasks.map((t) => `${t.id} (${plainStatus(t.status)})`).join(', '),
+]));
+const SCOPE_HEAD = ['Site', 'No.', 'Scope item', 'State', 'What is pending', 'Raised', 'Days waiting', 'Linked tasks'];
+const scopeSummaryRows = (brief) => brief.sites.filter((x) => !x.noData && x.scope?.found).map((x) => [x.code, x.scope.text]);
 
 const titleRows = (brief) => [
   ['Site progress brief'],
   ['Run', fmtRun(brief.title.runAt)],
   ['Workbook', nv(brief.title.workbook)],
   [`Sites tracked (${brief.title.siteCount})`, brief.title.sites.join(', ')],
-  ['Overall', `${brief.portfolio.pace.word}${brief.portfolio.pace.ratio != null ? ` (pace ${brief.portfolio.pace.ratio} of plan)` : ''}`],
+  ['Overall', `${brief.portfolio.pace.word}${brief.portfolio.pace.ratio != null ? ` (work done is ${Math.round(brief.portfolio.pace.ratio * 100)}% of the progress expected by now; pace ${brief.portfolio.pace.ratio})` : ''}`],
+  ...(brief.portfolio.pace.trend ? [['Trend', brief.portfolio.pace.trend.text]] : []),
   ['Pace counts', `${brief.portfolio.pace.sitesCounted} of ${brief.portfolio.pace.sitesTotal} sites${brief.portfolio.pace.excluded.length ? `; not counted: ${brief.portfolio.pace.excluded.map((e) => `${e.code} (${e.reason})`).join(', ')}` : ''}`],
   ['Work complete across sites', `${nv(brief.portfolio.overallPctByWeight)}%`],
 ];
@@ -102,7 +113,9 @@ export function buildBriefWorkbook(brief, conclusion, engineLines = [], XLSX = w
   add('Data warnings', [WARN_HEAD, ...(warningRows(brief).length ? warningRows(brief) : [['', '', 'None found']])], [8, 28, 120]);
   add('Task groups', [GROUP_HEAD, ...groupRows(brief)], [8, 34, 8, 8, 9, 11, 12, 9, 14]);
   add('Prerequisites', [PREQ_HEAD, ...preqRows(brief)], [8, 8, 36, 12, 15, 34, 24]);
+  add('Scope', [['Scope summary'], ...(scopeSummaryRows(brief).length ? scopeSummaryRows(brief) : [['', 'No Scope table was found for the selected sites.']]), [], SCOPE_HEAD, ...scopeRows(brief)], [8, 6, 46, 16, 46, 14, 13, 40]);
   add('Blocked and waiting', [BLOCKED_HEAD, ...blockedRows(brief)], [8, 10, 36, 24, 10, 8, 10, 46, 12]);
+  add('What the words mean', [['Status'], ...LEGEND.map((l) => [l])], [140]);
   add('Conclusion', [['Source', 'Site', 'Text'], ...conclusionLines(brief, conclusion, engineLines).map((l) => [l.label, l.site, l.text])], [26, 8, 120]);
   return wb;
 }
@@ -140,11 +153,13 @@ export function buildBriefRTF(brief, conclusion, engineLines = []) {
   const head = '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}}{\\colortbl;\\red241\\green239\\blue250;}'
     + '\\landscape\\paperw16838\\paperh11906\\margl720\\margr720\\margt720\\margb720\\fs18 ';
   const t = brief.portfolio.totals;
+  const pc = brief.portfolio.pace;
   let body = `\\pard\\sa60\\b\\fs36 Site progress brief\\b0\\fs18\\par `
     + p(`Run ${fmtRun(brief.title.runAt)}  |  Workbook: ${brief.title.workbook || '-'}  |  Sites tracked (${brief.title.siteCount}): ${brief.title.sites.join(', ')}`, { i: true });
-  body += p(`Overall: ${brief.portfolio.pace.word}${brief.portfolio.pace.ratio != null ? ` (pace ${brief.portfolio.pace.ratio} of plan)` : ''}. `
+  body += p(`Overall: ${pc.word}${pc.ratio != null ? ` (work done is ${Math.round(pc.ratio * 100)}% of the progress expected by now)` : ''}. `
     + `${nv(brief.portfolio.overallPctByWeight)}% of work complete. ${t.groupsComplete} of ${t.groupsTotal} task groups finished; `
-    + `${t.finished} of ${t.tasks} tasks done; ${t.wip} WIP; ${t.blocked + t.waiting} blocked or waiting.`, { b: true });
+    + `${t.finished} of ${t.tasks} tasks done; ${t.wip} in progress; ${t.blocked + t.waiting} stuck or waiting.`, { b: true });
+  if (pc.trend) body += p(pc.trend.text, { i: true });
   if (brief.portfolio.pace.excluded.length) {
     body += p(`Pace counts ${brief.portfolio.pace.sitesCounted} of ${brief.portfolio.pace.sitesTotal} sites. Not counted: ${brief.portfolio.pace.excluded.map((e) => `${e.code} (${e.reason})`).join(', ')}.`, { i: true });
   }
@@ -154,21 +169,29 @@ export function buildBriefRTF(brief, conclusion, engineLines = []) {
   }
   if (brief.privacy.flagged) body += p(`Check before sharing: possible personal or place names were found in ${brief.privacy.sites.join(', ')}.`, { i: true });
 
-  body += h('Sites at a glance') + rtfTable(SITES_HEAD, sitesRows(brief), [1300, 900, 1300, 750, 750, 850, 950, 1000, 800, 3900, 1300]);
+  body += h('Sites at a glance') + rtfTable(SITES_HEAD, sitesRows(brief), [1000, 1100, 1100, 650, 800, 700, 900, 900, 650, 800, 3800, 1000]);
   body += h('Progress by site') + rtfTable(PROGRESS_HEAD, progressRows(brief), [1500, 2500, 2500, 1500]);
   const groups = groupRows(brief);
   if (groups.length) body += h('Task groups') + rtfTable(GROUP_HEAD, groups, [900, 3800, 900, 900, 1000, 1200, 1200, 1000, 1500]);
-  body += h('Pending prerequisites');
+  body += h('Pending inputs (prerequisites)');
   const preq = preqRows(brief);
-  body += preq.length ? rtfTable(PREQ_HEAD, preq, [900, 800, 3600, 1200, 1500, 3600, 2800]) : p('No prerequisites are pending.');
-  body += h('Blocked and waiting tasks');
+  body += preq.length ? rtfTable(PREQ_HEAD, preq, [900, 800, 3600, 1200, 1500, 3600, 2800]) : p('No inputs are pending.');
+  body += h('Stuck and waiting tasks');
   const blocked = blockedRows(brief);
   body += blocked.length
     ? rtfTable(BLOCKED_HEAD, blocked, [800, 1000, 3000, 2000, 1100, 700, 900, 3600, 1100])
-    : p('No tasks are blocked or waiting.');
+    : p('No tasks are stuck or waiting.');
+  const sc = scopeRows(brief);
+  if (sc.length || scopeSummaryRows(brief).length) {
+    body += h('Scope');
+    for (const r of scopeSummaryRows(brief)) body += p(`${r[0]}: ${r[1]}`);
+    if (sc.length) body += rtfTable(SCOPE_HEAD, sc, [800, 600, 3600, 1500, 3600, 1200, 900, 2500]);
+  }
   body += h('Conclusion');
   for (const l of conclusionLines(brief, conclusion, engineLines)) body += p(`[${l.label}]${l.site ? ` ${l.site}:` : ''} ${l.text}`);
   body += p('All figures are calculated by the app from the workbook. Only text marked AI-written was produced by an AI.', { i: true });
+  body += h('What the statuses mean');
+  for (const l of LEGEND) body += p(l);
   return `${head}${body}}`;
 }
 

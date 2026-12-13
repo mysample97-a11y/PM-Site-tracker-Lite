@@ -114,6 +114,14 @@ export function variantWorkbook(XLSX, STATUS) {
     const c = f03[`N${r}`];
     if (c && c.t === 's' && states.has(c.v)) c.v = 'Not started';
   }
+  // A Scope table in the user's layout: Sl.NO | Scope | Comments | Raised date
+  const at = (ref, v) => { f03[ref] = { v, t: typeof v === 'number' ? 'n' : 's' }; };
+  at('A31', 'TABLE 2 - SCOPE');
+  at('A32', 'Sl.NO'); at('B32', 'Scope'); at('C32', 'Comments'); at('D32', 'Raised date');
+  at('A33', 0); at('B33', 'Foundations plan'); at('C33', '-');
+  at('A34', 1); at('B34', 'Wall details'); at('C34', 'Bld details in pending'); at('D34', '20.11.25');
+  at('A35', 2); at('B35', 'Roof'); 
+  f03['!ref'] = 'A1:S35';
   const f09 = clone(base);
   f09.A1 = { v: 'SITE F-09', t: 's' }; f09.A3 = { v: 'F-09', t: 's' };
   XLSX.utils.book_append_sheet(wb, f03, 'F-03');

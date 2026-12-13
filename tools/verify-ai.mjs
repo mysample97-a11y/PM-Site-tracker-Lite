@@ -70,8 +70,8 @@ const reset = () => { AI.clearOverloadMemory(); AI._setOverloadWaits([1, 1, 1, 1
   const p = AI.buildConclusionPayload(briefOne);
   const s = p.sites[0];
   check('payload names the site', s.site === 'F-01' && p.siteCodes.join() === 'F-01');
-  check('payload carries the counts', s.tasks.finished === 4 && s.tasks.wip === 2 && s.tasks.blocked === 1 && s.tasks.waiting === 1);
-  check('payload carries the pace and rating', p.overall.pace === 'Poor' && s.rating === 'RED' && s.paceVsPlan === 0.61);
+  check('payload carries the counts, in plain terms', s.tasks.done === 4 && s.tasks.inProgress === 2 && s.tasks.stuck === 1 && s.tasks.waitingOnOthers === 1 && s.tasks.notStarted === 2);
+  check('payload carries the status, pace and why', p.overall.status === 'Behind' && s.status === 'Behind' && s.paceVsPlan === 0.61 && /45\.5% done with 74\.5% of the time used/.test(s.statusBecause[0]));
   check('payload carries the stuck tasks with reasons', s.blockedOrWaitingTasks.length === 2 && s.blockedOrWaitingTasks.some((t) => t.reason === 'Ceiling void zones not confirmed'));
   check('payload carries the pending prerequisite', s.prerequisitesPending.length === 1 && s.prerequisitesPending[0].id === 'P02');
   check('payload lists only unfinished groups', s.unfinishedGroups.length === 1 && s.unfinishedGroups[0].group === 'Modelling');
@@ -251,6 +251,43 @@ const reset = () => { AI.clearOverloadMemory(); AI._setOverloadWaits([1, 1, 1, 1
   const sys = AI.previewPayload({ payload: p, settings: SETTINGS }).system;
   check('the system prompt tells it not to hide data warnings', /dataWarnings/.test(sys) && /never hide them/.test(sys));
   check('and not to present pace as a verdict on every site', /paceCountsSites/.test(sys) && /Do not present it as a verdict on all/.test(sys));
+}
+
+
+/* ------------- 5. the lenses, the vocabulary, and scope reach the model ------------- */
+{
+  const p = AI.buildConclusionPayload(briefOne);
+  const s1 = p.sites[0];
+  check('both lenses are given: pace and forecast', s1.paceVsPlan === 0.61 && s1.forecast === '2026-06-21' && s1.daysForecastIsAfterTarget === 112 && s1.forecastReliable === true);
+  check('the recent finishing rate is given when it can be trusted', JSON.stringify(s1.finishedInLast3Weeks) === '[0,1,0]');
+  check('no old colour vocabulary reaches the model', !/"rating"|GREEN|AMBER|RED\b/.test(JSON.stringify(p)), JSON.stringify(p).match(/"rating"|GREEN|AMBER|RED\b/)?.[0]);
+  const sys = AI.previewPayload({ payload: p, settings: SETTINGS }).system;
+  check('the model is told the three statuses and to reconcile the two measures', /On track, Needs attention or Behind/.test(sys) && /do not label a site good or poor from one measure alone/.test(sys));
+  check('the model is told what an unreliable forecast means', /forecastReliable is false/.test(sys) && /average speed since the site started/.test(sys));
+  check('the model is told a dash in scope means nothing is left, and not to invent', /"-" in the workbook means nothing is left/.test(sys) && /never invent what a scope point means/.test(sys));
+  check('the schema asks for the plain verdict words', AI.buildPrompt(p).includes('On track | Needs attention | Will miss target | Cannot tell'));
+  const v = (verdict) => AI.validateConclusion({ headline: 'h', sites: [{ site: 'F-01', verdict, reason: 'r' }] }, ['F-01'], []).sites[0].verdict;
+  check('"At risk" or "behind" from the model is read as Needs attention', v('At risk') === 'Needs attention' && v('behind plan') === 'Needs attention' && v('Needs attention') === 'Needs attention');
+  check('"will miss" or "late" is read as Will miss target', v('Will miss target') === 'Will miss target' && v('running late') === 'Will miss target');
+
+  // an irregular grid and scope, through to the payload
+  const { attachScope } = await import('../js/core/scope.js');
+  const vbuf = XLSX.write(variantWorkbook(XLSX, STATUS), { type: 'array', bookType: 'xlsx' });
+  const wb = await readWorkbook({ name: 'v.xlsx', arrayBuffer: async () => vbuf });
+  const { dropMilestoneColumns } = await import('../js/core/normalise.js');
+  const vm = attachScope(dropMilestoneColumns(parseWorkbook(wb)), wb);
+  vm.sites.find((s) => s.code === 'F-03').detail.weeks[2].end = '2026-01-30';
+  const vb = buildBrief(vm, { codes: ['F-01', 'F-03'], now: NOW });
+  const pp = AI.buildConclusionPayload(vb);
+  const f03 = pp.sites.find((s) => s.site === 'F-03');
+  check('an unreliable forecast is marked so, and the recent rate is withheld', f03.forecastReliable === false && f03.finishedInLast3Weeks === undefined && /average speed/.test(f03.forecastMethod));
+  check('scope reaches the model: summary, pending points, ages', f03.scope.summary === '3 scope items: 1 clear, 1 with a pending point, 1 not yet updated.' && f03.scope.pendingPoints.length === 2, JSON.stringify(f03.scope));
+  const wall = f03.scope.pendingPoints.find((x) => x.no === '1');
+  check('a pending point carries its text and how long it has waited', wall.pending === 'Bld details in pending' && wall.daysWaiting === 88 && wall.item === 'Wall details', JSON.stringify(wall));
+  check('a not-yet-updated item is passed as such', f03.scope.pendingPoints.find((x) => x.no === '2').pending === 'not yet updated');
+  check('cleared scope items are only counted, not sent', !JSON.stringify(f03.scope).includes('Foundations plan'));
+  check('a site with no Scope table sends no scope block', pp.sites.find((s) => s.site === 'F-01').scope === undefined);
+  check('the overall block carries the plain status and the trend slot', typeof pp.overall.status === 'string' && 'paceTrend' in pp.overall);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -12,6 +12,9 @@
 import { STATUS } from './parser.js';
 import { analyseSite, compareSites, lastReportedWeek, statusAt } from './engine.js';
 import { computeSiteReport, RED, AMBER, GREEN } from './report.js';
+import { statusWord } from './words.js';
+import { irregularWeeks, calendarForecast, scheduleRating, combineStatus } from './schedule.js';
+import { scopeSummary } from './scope.js';
 
 /** A site whose latest status is older than this (days before the run) gets a stale-data warning. */
 export const STALE_DAYS = 14;
@@ -141,12 +144,59 @@ function siteBrief(site, template, { previousModel, reportDate }) {
   const groups = groupRows(site, a, weekIndex);
   const groupsComplete = groups.filter((g) => g.complete).length;
   const m = rep.metrics;
+  const submitted = !!rep.submitted;
 
   const movement = movementFor(site, template, a, previousModel);
   if (movement) movement.text = movementSentence(movement);
 
-  // Problems with the SOURCE DATA that change how far the figures can be trusted.
-  // Worded for a reader who did not build the workbook.
+  /* ---- forecast ----
+     The engine's forecast counts each week COLUMN as one week. That is right when
+     the columns are a week apart. When they are not, it badly overstates the
+     finishing rate, so fall back to average speed since the site started. */
+  const grid = irregularWeeks(site.detail.weeks);
+  const remaining = a.liveCount - a.finishedCount;
+  let forecast;
+  if (!grid.irregular || submitted) {
+    forecast = { date: m.forecastDate || null, varianceDays: m.scheduleVariance ?? null, method: m.forecastMethod || null, reliable: true };
+  } else {
+    const cf = calendarForecast({ start: site.start, statusDate: m.statusDate, target: site.target, finished: a.finishedCount, remaining });
+    forecast = { date: cf?.forecastDate || null, varianceDays: cf?.varianceDays ?? null, method: 'average speed since start', reliable: false };
+  }
+  const recentFinished = !grid.irregular && !submitted ? (a.velocity || []).slice(-3).map((v) => v.count) : null;
+
+  /* ---- status ---- */
+  const dims = rep.dimensions;
+  const sched = scheduleRating({ spi: m.spiProxy, varianceDays: forecast.varianceDays, submitted, engineRag: dims.schedule.rag });
+  const status = combineStatus({
+    schedule: sched.rag, scope: dims.scope.rag, constraints: dims.constraints.rag,
+    resources: dims.resources.rag, quality: dims.quality.rag, submitted,
+  });
+  const pct = r1(m.completionWeighted), te = r1(m.timeElapsed), spi = r2(m.spiProxy);
+  const v = forecast.varianceDays;
+  const vText = v == null ? '' : (v > 0 ? `${v} day${v === 1 ? '' : 's'} after the target` : v < 0 ? `${-v} day${v === -1 ? '' : 's'} before the target` : 'on the target date');
+  const reasons = [];
+  if (!submitted && sched.rag !== GREEN) {
+    const pace = m.spiProxy != null
+      ? `${pct}% done with ${te}% of the time used (pace ${spi}).`
+      : 'Pace cannot be measured (the register has no start or target date).';
+    const when = forecast.date ? ` Forecast finish ${forecast.date}${vText ? `, ${vText}` : ''}.` : ' No finish date can be forecast yet.';
+    reasons.push(`${pace}${when}`);
+  }
+  const stuck = a.blockedCount + a.waitingCount;
+  const pendingInputs = rep.constraints.open.filter((p) => !p.notTracked).length;
+  if (dims.constraints.rag !== GREEN) {
+    const bits = [];
+    if (stuck) bits.push(`${stuck} task${stuck === 1 ? '' : 's'} stuck or waiting`);
+    if (pendingInputs) bits.push(`${pendingInputs} input${pendingInputs === 1 ? '' : 's'} still outstanding`);
+    reasons.push(bits.length ? `${bits.join(' and ')}.` : 'Some needed inputs are not fully recorded.');
+  }
+  if (dims.resources.rag !== GREEN) reasons.push(`Someone has ${rep.resources.maxWip} tasks in progress at once.`);
+  if (dims.scope.rag !== GREEN) reasons.push(`Scope: ${dims.scope.basis}`);
+  const statusNote = sched.softened
+    ? `Behind the even-spread plan (pace ${spi}) but forecast to finish ${vText}, so shown as Needs attention rather than Behind.`
+    : null;
+
+  /* ---- problems with the SOURCE DATA that change how far the figures can be trusted ---- */
   const warnings = [];
   for (const f of rep.quality.findings) {
     if (f.id === 'Q-HDR') warnings.push({ id: 'Q-HDR', severity: 'RED', text: `${f.evidence} ${f.impact} ${f.correction}` });
@@ -156,19 +206,42 @@ function siteBrief(site, template, { previousModel, reportDate }) {
   for (const c of site.detail.ignoredColumns || []) {
     warnings.push({ id: 'COLUMN', severity: 'AMBER', text: `The column "${c.label}"${c.end ? ` (${c.end})` : ''} was treated as a milestone, not a week, and left out.` });
   }
+  if (grid.irregular && !submitted) {
+    warnings.push({
+      id: 'WEEKS', severity: 'AMBER',
+      text: `The weekly columns are not a week apart (${grid.worst.days} days between ${grid.worst.from} and ${grid.worst.to}${grid.count > 1 ? `, and ${grid.count - 1} more irregular gap${grid.count === 2 ? '' : 's'}` : ''}). The recent finishing rate would be overstated, so the forecast uses average speed since the site started instead.`,
+    });
+  }
+  const seen = new Map();
+  for (const t of site.detail.tasks) seen.set(t.id, (seen.get(t.id) || 0) + 1);
+  const dupIds = [...seen.entries()].filter(([, n]) => n > 1).map(([id]) => id);
+  if (dupIds.length) {
+    warnings.push({
+      id: 'DUP-ID', severity: 'AMBER',
+      text: `Task ID${dupIds.length === 1 ? '' : 's'} ${dupIds.slice(0, 5).join(', ')}${dupIds.length > 5 ? ' and more' : ''} ${dupIds.length === 1 ? 'is' : 'are'} used by more than one task. Give each task its own ID, or status, stuck reasons and inputs may be attached to the wrong task.`,
+    });
+  }
   const age = m.statusDate ? Math.round((new Date(`${reportDate}T00:00:00`) - new Date(`${m.statusDate}T00:00:00`)) / 86400000) : null;
-  if (!rep.submitted && age != null && age > STALE_DAYS) {
+  if (!submitted && age != null && age > STALE_DAYS) {
     warnings.push({ id: 'STALE', severity: 'AMBER', text: `The latest status is for ${a.reportingWeek?.label || 'the last week'} (${m.statusDate}), ${age} days before this run.` });
   }
+
+  const prevSite = previousModel ? (previousModel.sites || []).find((x) => x.code === site.code) : null;
+  const scope = scopeSummary(site, prevSite, reportDate, (t) => statusAt(t, weekIndex));
+  const scopeHits = scope.privacyLocations || [];
 
   return {
     ...base,
     noData: false,
     reportingWeek: a.reportingWeek?.label || null,
     statusDate: m.statusDate,
-    submitted: rep.submitted,
-    overall: rep.overall,
-    scheduleRag: rep.dimensions.schedule.rag,
+    submitted,
+    overall: status,                       // the status shown to the reader (see schedule.js)
+    statusWord: statusWord(status),
+    statusReasons: reasons,
+    statusNote,
+    overallEngine: rep.overall,            // what the full tracker's own rule gives
+    scheduleRag: sched.rag,
     counts: {
       total: a.taskCount, na: a.naCount, live: a.liveCount,
       finished: a.finishedCount, wip: a.wipCount, blocked: a.blockedCount,
@@ -176,16 +249,18 @@ function siteBrief(site, template, { previousModel, reportDate }) {
     },
     groups: { total: groups.length, complete: groupsComplete, rows: groups },
     pctByCount: r1(m.completionCount),
-    pctByWeight: r1(m.completionWeighted),
+    pctByWeight: pct,
     doneWeight: a.doneWeight,
     totalWeight: a.totalWeight,
-    timeElapsed: r1(m.timeElapsed),
-    spiProxy: r2(m.spiProxy),
+    timeElapsed: te,
+    spiProxy: spi,
     schedule: {
       target: site.target || null,
-      forecastDate: m.forecastDate || null,
-      forecastMethod: m.forecastMethod || null,
-      varianceDays: m.scheduleVariance ?? null,
+      forecastDate: forecast.date,
+      forecastMethod: forecast.method,
+      forecastReliable: forecast.reliable,
+      varianceDays: forecast.varianceDays,
+      recentFinished,
     },
     // "Pending" means the site's own prerequisite table says it is outstanding.
     // Template defaults the site never recorded have an UNKNOWN status; they are
@@ -199,19 +274,20 @@ function siteBrief(site, template, { previousModel, reportDate }) {
         id: p.id, name: p.name, provider: p.provider,
       })),
     },
-    blocked: a.stuckDetail.map((s) => ({
-      taskId: s.taskId, name: s.name, group: s.category, status: s.status,
-      resource: s.resource, weeksStuck: s.weeksStuck, sinceWeek: s.sinceWeek,
-      reason: s.reason, waitingOn: s.waitingOn, expected: s.expected, logged: s.logged,
+    blocked: a.stuckDetail.map((x) => ({
+      taskId: x.taskId, name: x.name, group: x.category, status: x.status,
+      resource: x.resource, weeksStuck: x.weeksStuck, sinceWeek: x.sinceWeek,
+      reason: x.reason, waitingOn: x.waitingOn, expected: x.expected, logged: x.logged,
     })),
     resources: {
       maxWip: rep.resources.maxWip,
       rows: rep.resources.rows.map((r) => ({ resource: r.resource, open: r.open, wip: r.wip, stuck: r.stuck })),
     },
+    scope,
     movement,
     warnings,
-    // Where the privacy scan found something — never the text itself.
-    privacy: { flagged: !!rep.quality.privacy, locations: rep.quality.privacyLocations || [] },
+    // Where the privacy scan found something, never the text itself.
+    privacy: { flagged: !!rep.quality.privacy || scopeHits.length > 0, locations: [...(rep.quality.privacyLocations || []), ...scopeHits] },
     dataFindings: rep.quality.findings.length,
   };
 }
@@ -221,18 +297,24 @@ function siteBrief(site, template, { previousModel, reportDate }) {
 /* ------------------------------------------------------------------ */
 
 /**
- * Overall status word.
+ * Overall status.
  *
  *   pace = weight finished so far / weight that should be finished by now
  *
- * "Should be finished by now" assumes straight-line progress between each
- * site's start and target dates, so for each site it is (total weight) x
- * (share of time elapsed). Summed over sites, so a large site counts for more
- * than a small one. It is the full app's SPI proxy, pooled across sites.
+ * "Should be finished by now" assumes work is spread evenly between each site's
+ * start and target dates, so for each site it is (total weight) x (share of time
+ * used). Summed over sites, so a big site counts for more than a small one.
  *
- * Only sites that are still active and measurable count. Submitted sites have
- * no time left to be behind against, and sites without a start/target date or
- * weekly status cannot be measured. The result says how many were left out.
+ * The pace gives the first answer (0.95+ On track, 0.85 to 0.94 Needs attention,
+ * below 0.85 Behind). Two corrections keep it honest:
+ *   - Behind is shown as Needs attention when EVERY counted site is forecast to
+ *     finish on or before its target (agreed rule; see schedule.js for why that
+ *     forecast is only used when it can be trusted).
+ *   - On track is shown as Needs attention when any counted site is itself Behind.
+ *
+ * Only sites still active and measurable count. Submitted sites have no time left
+ * to be behind against, and sites without dates or weekly status cannot be
+ * measured. The result says how many were left out, and why.
  */
 export function overallPace(sites) {
   const withData = sites.filter((s) => !s.noData);
@@ -250,28 +332,33 @@ export function overallPace(sites) {
   const excluded = sites.filter((s) => !measurable.includes(s)).map((s) => ({ code: s.code, reason: why(s) }));
   const skipped = excluded.length;
 
-  let word, rag, ratio = null;
+  let rag = null, band = null, ratio = null, softened = false, raised = false;
   if (!measurable.length) {
     const allSubmitted = withData.length > 0 && withData.every((s) => s.submitted);
-    word = allSubmitted ? 'Complete' : 'Not measurable';
     rag = allSubmitted ? GREEN : null;
   } else {
     ratio = expected > 0 ? done / expected : null;
-    if (ratio == null) { word = 'Not measurable'; rag = null; }
-    else if (ratio >= PACE_BANDS.good) { word = 'Good'; rag = GREEN; }
-    else if (ratio >= PACE_BANDS.decent) { word = 'Decent'; rag = AMBER; }
-    else { word = 'Poor'; rag = RED; }
+    if (ratio != null) {
+      band = ratio >= PACE_BANDS.good ? GREEN : ratio >= PACE_BANDS.decent ? AMBER : RED;
+      rag = band;
+      const onTime = (x) => x.schedule?.varianceDays != null && x.schedule.varianceDays <= 0;
+      if (rag === RED && measurable.every(onTime)) { rag = AMBER; softened = true; }
+      if (rag === GREEN && measurable.some((x) => x.overall === RED)) { rag = AMBER; raised = true; }
+    }
   }
+  const allSubmittedWord = !measurable.length && withData.length > 0 && withData.every((s) => s.submitted);
+  const word = allSubmittedWord ? 'Complete' : (rag ? statusWord(rag) : 'Not measurable');
 
   const basis = ratio == null
     ? (word === 'Complete' ? 'Every tracked site has been submitted.' : 'No site has both dates and weekly status, so pace cannot be measured.')
-    : `Finished weight is ${r2(ratio)} of what straight-line progress to each target date would expect by now `
-      + `(Good at ${PACE_BANDS.good} or above, Decent at ${PACE_BANDS.decent} to just under ${PACE_BANDS.good}, Poor below ${PACE_BANDS.decent}).`
-      + ` It rests on ${measurable.length} of ${sites.length} site${sites.length === 1 ? '' : 's'}.`
+    : `Work done is ${Math.round(ratio * 100)}% of the progress expected by now (pace ${r2(ratio)}). `
+      + `${softened ? 'Every counted site is forecast to finish by its target, so this reads Needs attention rather than Behind. ' : ''}`
+      + `${raised ? 'At least one counted site is Behind, so this is not On track. ' : ''}`
+      + `It rests on ${measurable.length} of ${sites.length} site${sites.length === 1 ? '' : 's'}.`
       + (skipped ? ` Left out: ${excluded.map((e) => `${e.code} (${e.reason})`).join(', ')}.` : '');
 
   return {
-    word, rag, ratio: r2(ratio), doneWeight: r1(done), expectedWeight: r1(expected),
+    word, rag, band, softened, raised, ratio: r2(ratio), doneWeight: r1(done), expectedWeight: r1(expected),
     measurableSites: measurable.length, sitesCounted: measurable.length, sitesTotal: sites.length, excluded, basis,
   };
 }
@@ -306,6 +393,20 @@ export function buildBrief(model, opts = {}) {
 
   const flagged = sites.filter((s) => s.privacy?.flagged).map((s) => s.code);
 
+  // Pace in last week's file, for the same sites, so "Behind" can say whether it is getting better.
+  const pace = overallPace(sites);
+  if (opts.previousModel) {
+    const prevSites = (opts.previousModel.sites || []).filter((x) => wanted.has(x.code))
+      .map((x) => siteBrief(x, opts.previousModel.template, { previousModel: null, reportDate }));
+    const before = overallPace(prevSites);
+    if (before.ratio != null && pace.ratio != null) {
+      const change = r2(pace.ratio - before.ratio);
+      const direction = change >= 0.02 ? 'improving' : change <= -0.02 ? 'slipping' : 'steady';
+      pace.trend = { before: before.ratio, now: pace.ratio, change, direction,
+        text: `Pace was ${before.ratio} in the previous file and is ${pace.ratio} now: ${direction}.` };
+    }
+  }
+
   return {
     kind: 'bim-tracker-lite.brief',
     version: 1,
@@ -331,7 +432,7 @@ export function buildBrief(model, opts = {}) {
         groupsTotal: sum((s) => s.groups.total),
       },
       overallPctByWeight: totalWeight > 0 ? r1((doneWeight / totalWeight) * 100) : null,
-      pace: overallPace(sites),
+      pace,
       chart: live.map((s) => ({
         code: s.code, pctByWeight: s.pctByWeight, timeElapsed: s.timeElapsed, rag: s.overall, submitted: s.submitted,
       })),
@@ -356,18 +457,18 @@ export function engineSummary(brief) {
   const lines = [];
   const p = brief.portfolio.pace;
   lines.push(p.ratio != null
-    ? `Overall pace is ${p.word.toLowerCase()} (${p.ratio} of the expected progress to date).`
-    : `Overall pace: ${p.word.toLowerCase()}.`);
+    ? `Overall: ${p.word.toLowerCase()}. Work done is ${Math.round(p.ratio * 100)}% of the progress expected by now.${p.trend ? ` ${p.trend.text}` : ''}`
+    : `Overall: ${p.word.toLowerCase()}.`);
 
   for (const s of brief.sites) {
     if (s.noData) { lines.push(`${s.code}: no progress data (${s.reason})`); continue; }
     const bits = [];
-    if (s.overall !== GREEN) bits.push(`rated ${s.overall.toLowerCase()}`);
+    if (s.overall !== GREEN) bits.push(statusWord(s.overall).toLowerCase());
     if (s.schedule.varianceDays > 0 && s.schedule.forecastDate) {
       bits.push(`forecast ${s.schedule.forecastDate} is ${s.schedule.varianceDays} days after the ${s.schedule.target} target`);
     }
     const stuck = s.counts.blocked + s.counts.waiting;
-    if (stuck) bits.push(`${stuck} task${stuck === 1 ? '' : 's'} blocked or waiting`);
+    if (stuck) bits.push(`${stuck} task${stuck === 1 ? '' : 's'} stuck or waiting`);
     if (s.prerequisites.pending.length) bits.push(`${s.prerequisites.pending.length} prerequisite${s.prerequisites.pending.length === 1 ? '' : 's'} pending`);
     if (bits.length) lines.push(`${s.code}: ${bits.join('; ')}.`);
   }

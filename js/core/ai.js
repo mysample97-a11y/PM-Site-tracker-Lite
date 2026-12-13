@@ -44,6 +44,9 @@ Everything you are given was calculated by software from the project's tracker w
 - Mention ONLY the sites listed in the data. Never refer to, compare with or speculate about any other site.
 - Resources appear as codes such as R1. Use the codes as given.
 - If the data is too thin to judge a site, say "Cannot tell" and say what is missing.
+- Each site has a "status": On track, Needs attention or Behind. It comes from two separate measures, both given to you: progress against an even-spread plan (paceVsPlan; 1.0 means exactly on plan) and the forecast finish against the target. Say which one drives a status. Where the two seem to disagree (behind plan but forecast on time, or the reverse), explain both in plain words; do not label a site good or poor from one measure alone.
+- forecastReliable is false when the sheet's weekly columns are not a week apart; the forecast is then the average speed since the site started, and is only an estimate.
+- "scope" lists scope items that still have something pending ("-" in the workbook means nothing is left, so cleared items are only counted). A point that has waited long (daysWaiting), is linked to a task that is stuck or in progress, or is new since last week, can mean more work or a risk to the date. Mention scope only where it matters, and never invent what a scope point means.
 - A site may carry "dataWarnings": problems found in its source data (a sheet that may belong to another site, missing dates, stale status). Say so where they affect your reading; never hide them or reason as if the figures were certain.
 - The overall pace may rest on fewer sites than are listed (see paceCountsSites and notCountedInPace). Do not present it as a verdict on all of them.
 - Plain, short sentences. No jargon without a word of explanation.
@@ -52,7 +55,7 @@ Your job is the conclusion only: will each site finish on time, and is a change 
 
 /* ============================ the payload ============================ */
 
-const CAP = { groups: 15, stuck: 12, prereq: 10, resources: 8 };
+const CAP = { groups: 15, stuck: 12, prereq: 10, resources: 8, scope: 10 };
 
 /**
  * The facts the model is given: figures from the brief, trimmed. Free text
@@ -66,10 +69,15 @@ export function buildConclusionPayload(brief) {
       site: s.code,
       description: s.description || undefined,
       priority: s.priority || undefined,
-      rating: s.overall,
+      status: s.statusWord,
+      statusBecause: s.statusReasons,
+      statusNote: s.statusNote || undefined,
       statusAsAt: s.statusDate,
       week: s.reportingWeek,
-      tasks: { ...s.counts },
+      tasks: {
+        total: s.counts.total, notApplicable: s.counts.na, counted: s.counts.live, done: s.counts.finished,
+        inProgress: s.counts.wip, stuck: s.counts.blocked, waitingOnOthers: s.counts.waiting, notStarted: s.counts.notStarted,
+      },
       percentCompleteByWeight: s.pctByWeight,
       percentTimeElapsed: s.timeElapsed,
       paceVsPlan: s.spiProxy,
@@ -80,6 +88,8 @@ export function buildConclusionPayload(brief) {
       target: s.schedule.target,
       forecast: s.schedule.forecastDate,
       forecastMethod: s.schedule.forecastMethod,
+      forecastReliable: s.schedule.forecastReliable,
+      finishedInLast3Weeks: s.schedule.recentFinished || undefined,
       daysForecastIsAfterTarget: s.schedule.varianceDays,
       prerequisitesPending: s.prerequisites.pending.slice(0, CAP.prereq).map((p) => ({
         id: p.id, name: p.name, from: p.provider, neededByWeek: p.byWeek, status: p.status,
@@ -91,6 +101,15 @@ export function buildConclusionPayload(brief) {
       })),
       resourceLoad: s.resources.rows.slice(0, CAP.resources),
       sinceLastWeek: s.movement?.text || null,
+      scope: s.scope?.found ? {
+        summary: s.scope.text,
+        pendingPoints: s.scope.open.slice(0, CAP.scope).map((o) => ({
+          no: o.no, item: clip(o.scope, 90),
+          pending: o.state === 'unreviewed' ? 'not yet updated' : clip(o.comment, 140),
+          daysWaiting: o.ageDays, linkedTasks: o.tasks.map((t) => `${t.id} (${t.status})`),
+        })),
+        sinceLastWeek: s.scope.change ? { new: s.scope.change.new, cleared: s.scope.change.cleared, reopened: s.scope.change.reopened } : undefined,
+      } : undefined,
       dataWarnings: (s.warnings || []).length ? s.warnings.map((w) => w.text) : undefined,
     };
   });
@@ -98,8 +117,9 @@ export function buildConclusionPayload(brief) {
     asAt: brief.title.reportDate,
     siteCodes: brief.title.sites,
     overall: {
-      pace: brief.portfolio.pace.word,
+      status: brief.portfolio.pace.word,
       paceRatio: brief.portfolio.pace.ratio,
+      paceTrend: brief.portfolio.pace.trend?.text,
       percentCompleteAllSites: brief.portfolio.overallPctByWeight,
       paceCountsSites: `${brief.portfolio.pace.sitesCounted} of ${brief.portfolio.pace.sitesTotal}`,
       notCountedInPace: brief.portfolio.pace.excluded.length ? brief.portfolio.pace.excluded : undefined,
@@ -113,7 +133,7 @@ const SCHEMA = `{
   "sites": [
     {
       "site": "the site code exactly as given",
-      "verdict": "On track | At risk | Will miss target | Cannot tell",
+      "verdict": "On track | Needs attention | Will miss target | Cannot tell",
       "reason": "one or two short sentences, grounded in the data",
       "action": "the one action that would help most, or null if none is needed"
     }
@@ -148,7 +168,7 @@ export function previewPayload({ payload, settings }) {
 
 /* ====================== checking what comes back ====================== */
 
-const VERDICTS = ['On track', 'At risk', 'Will miss target', 'Cannot tell'];
+const VERDICTS = ['On track', 'Needs attention', 'Will miss target', 'Cannot tell'];
 const clip = (v, n) => {
   const s = typeof v === 'string' ? v.trim() : '';
   return s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s;
@@ -156,8 +176,8 @@ const clip = (v, n) => {
 const normVerdict = (v) => {
   const t = String(v || '').toLowerCase();
   if (/on\s*track|on\s*time|green/.test(t)) return 'On track';
-  if (/will\s*miss|late|behind|miss|red/.test(t)) return 'Will miss target';
-  if (/at\s*risk|amber|risk|watch/.test(t)) return 'At risk';
+  if (/will\s*miss|late|miss/.test(t)) return 'Will miss target';
+  if (/attention|at\s*risk|amber|risk|watch|behind/.test(t)) return 'Needs attention';
   return 'Cannot tell';
 };
 const hasCode = (text, code) =>
