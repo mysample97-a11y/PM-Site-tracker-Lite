@@ -9,7 +9,7 @@
  *     window an unresolved variable inside SVG silently falls back to black.
  */
 
-import { STATUS_SHAPE, statusWord, plainStatus, LEGEND } from './words.js';
+import { plainStatus, bandFor, BAND_LEGEND } from './words.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const RAGC = { GREEN: '#0E9F6E', AMBER: '#C2740A', RED: '#DC2626' };
@@ -47,8 +47,8 @@ export const BRIEF_CSS = `
 .bf-overall{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:6px 0}
 .bf-overall>div{min-width:0}
 .bf-paceword{font-size:16px;font-weight:700;display:inline-block;padding:3px 10px;border-radius:3px;color:#fff}
-.bf-pace-green{background:#0E9F6E}.bf-pace-amber{background:#C2740A}.bf-pace-red{background:#DC2626}.bf-pace-none{background:#7C769D}
-.bf-chart{flex:1 1 320px;max-width:560px}
+.bf-band-red{background:#DC2626}.bf-band-orange{background:#EA7A0C}.bf-band-green{background:#0E9F6E}.bf-band-blue{background:#2563EB}.bf-band-none{background:#7C769D}
+.bf-chart{flex:1 1 380px;max-width:660px}
 .bf-chart svg{width:100%;height:auto;display:block}
 .bf-table{border-collapse:collapse;width:100%;margin:2px 0 6px}
 .bf-table th{background:#F1EFFA;text-align:left;font-weight:700;font-size:10.5px;padding:3px 5px;border:1px solid #D9D4F3}
@@ -61,8 +61,12 @@ export const BRIEF_CSS = `
 .bf-legend{margin:2px 0 0;padding-left:14px}
 .bf-legend li{margin:1px 0}
 .bf-late{color:#DC2626;font-weight:700}.bf-ok{color:#0E9F6E;font-weight:700}
-.bf-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px}
-.bf-groups .bf-table td:first-child{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bf-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:10px}
+.bf-groups>div{min-width:0}
+.bf-groups .bf-table{table-layout:fixed;width:100%}
+.bf-groups .bf-table th:not(:first-child),.bf-groups .bf-table td:not(:first-child){width:46px;padding-left:2px;padding-right:4px}
+.bf-groups .bf-table th:last-child,.bf-groups .bf-table td:last-child{width:54px}
+.bf-groups .bf-table td:first-child{white-space:normal;word-break:break-word;overflow-wrap:anywhere}
 .bf-done td:first-child{font-weight:700}
 .bf-total td{background:#F7F5FE;font-weight:700}
 .bf-note{font-size:11px;color:#4A4570;margin:2px 0}
@@ -95,70 +99,62 @@ html,body{margin:0;background:#fff}
 
 /* ================================== chart ================================== */
 
-/** One bar per site: work complete (bar) against time used (line). */
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+/** "this week" when the two updates are about a week apart, otherwise the date compared with. */
+function whenText(a) {
+  return a.gapDays != null && a.gapDays <= 10 ? 'this week' : `since ${fmtD(a.since)}`;
+}
+
+/** The "was any work done" line, in plain words. Used on the page and in the exports. */
+export function activityLabel(a) {
+  if (!a || !a.known) return `No earlier update to compare with${a?.reason ? ` (${a.reason})` : ''}`;
+  if (!a.worked) return `No work done ${whenText(a)}`;
+  return `Work done ${whenText(a)}: yes, ${plural(a.changed, 'task')} changed status`;
+}
+
+/** One bar per site: how much of its work is complete, coloured by band, with a line on recent work. */
 export function chartSVG(brief) {
   const rows = brief.portfolio.chart;
   if (!rows.length) return '';
-  const W = 560, labelW = 70, trackW = 360, rowH = 26, top = 6;
-  const H = top + rows.length * rowH + 24;
+  const W = 640, labelW = 54, trackW = 300, rowH = 38, top = 4;
+  const H = top + rows.length * rowH + 20;
   const clampPct = (v) => Math.max(0, Math.min(100, Number(v) || 0));
   const parts = [];
   rows.forEach((r, i) => {
     const y = top + i * rowH;
     const w = (trackW * clampPct(r.pctByWeight)) / 100;
-    const colour = r.submitted ? '#5B4FE9' : (RAGC[r.rag] || '#7C769D');
+    const colour = bandFor(r.pctByWeight)?.color || '#7C769D';
     parts.push(
-      `<text x="0" y="${y + 16}" font-size="12" font-weight="700" fill="#1E1B36">${esc(r.code)}</text>`,
-      `<rect x="${labelW}" y="${y + 3}" width="${trackW}" height="16" rx="2" fill="#E6E3F2"/>`,
-      `<rect x="${labelW}" y="${y + 3}" width="${w.toFixed(1)}" height="16" rx="2" fill="${colour}"/>`,
+      `<text x="0" y="${y + 14}" font-size="12" font-weight="700" fill="#1E1B36">${esc(r.code)}</text>`,
+      `<rect x="${labelW}" y="${y + 2}" width="${trackW}" height="14" rx="2" fill="#E6E3F2"/>`,
+      `<rect x="${labelW}" y="${y + 2}" width="${w.toFixed(1)}" height="14" rx="2" fill="${colour}"/>`,
+      `<text x="${labelW + trackW + 8}" y="${y + 14}" font-size="12" font-weight="700" fill="#1E1B36">${esc(num(r.pctByWeight))}% complete</text>`,
+      `<text x="${labelW}" y="${y + 31}" font-size="10.5" fill="#4A4570">${esc(activityLabel(r.activity))}</text>`,
     );
-    if (r.timeElapsed != null && !r.submitted) {
-      const x = labelW + (trackW * clampPct(r.timeElapsed)) / 100;
-      parts.push(`<line x1="${x.toFixed(1)}" y1="${y}" x2="${x.toFixed(1)}" y2="${y + 22}" stroke="#1E1B36" stroke-width="2.5"/>`);
-    }
-    parts.push(`<text x="${labelW + trackW + 8}" y="${y + 16}" font-size="12" fill="#1E1B36">${esc(num(r.pctByWeight))}% done${r.timeElapsed != null && !r.submitted ? ` · ${esc(num(r.timeElapsed))}% of time used` : ''}</text>`);
   });
-  const ly = top + rows.length * rowH + 14;
-  parts.push(`<text x="${labelW}" y="${ly}" font-size="10" fill="#4A4570">Bar: work complete (by weight). Black line: share of time used, start to target.</text>`);
-  const label = `Progress of ${rows.length} site${rows.length === 1 ? '' : 's'}: ${rows.map((r) => `${r.code} ${num(r.pctByWeight)} percent`).join(', ')}`;
+  const ly = top + rows.length * rowH + 12;
+  parts.push(`<text x="${labelW}" y="${ly}" font-size="10" fill="#4A4570">Bar length and colour show how much of each site's work is complete.</text>`);
+  const label = `Completion by site: ${rows.map((r) => `${r.code} ${num(r.pctByWeight)} percent`).join(', ')}`;
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}" xmlns="http://www.w3.org/2000/svg" font-family="Arial,Helvetica,sans-serif">${parts.join('')}</svg>`;
 }
 
 /* ================================== the page ================================== */
 
-const chip = (rag) => (statusWord(rag) !== 'Not rated' && STATUS_SHAPE[rag]
-  ? `<span class="bf-chip bf-${rag.toLowerCase()}">${STATUS_SHAPE[rag]} ${esc(statusWord(rag))}</span>`
-  : '<span class="bf-chip bf-grey">—</span>');
-
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const varianceText = (v) => (v > 0 ? `${plural(v, 'day')} late` : v < 0 ? `${plural(-v, 'day')} early` : 'on target');
-
 function sitesTable(brief) {
-  const head = '<tr><th>Site</th><th>Status</th><th class="num">Task groups finished</th><th class="num">Done</th><th class="num">In progress</th>'
-    + '<th class="num">Stuck</th><th class="num">Waiting on others</th><th class="num">Not started</th><th class="num">% done</th><th class="num">% of time used</th><th>Target and forecast</th><th>Since last week</th></tr>';
+  const head = '<tr><th>Site</th><th>Submission date</th><th>Current stage</th><th>Resources working</th><th>Stuck, waiting or inputs pending</th></tr>';
   const body = brief.sites.map((s) => {
     const name = `<td><b>${esc(s.code)}</b>${s.description ? `<div class="bf-sub">${esc(s.description)}</div>` : ''}</td>`;
-    if (s.noData) return `<tr>${name}<td colspan="11">${esc(s.reason)}</td></tr>`;
-    const sc = s.schedule;
-    let fc = '<div>No forecast</div>';
-    if (sc.forecastDate) {
-      const v = sc.varianceDays;
-      const tag = v == null ? '' : ` <span class="${v > 0 ? 'bf-late' : 'bf-ok'}">(${esc(varianceText(v))})</span>`;
-      fc = `<div>Forecast ${esc(fmtD(sc.forecastDate))}${tag}</div>`;
-    }
-    const how = !sc.forecastReliable && sc.forecastMethod ? '<div class="bf-sub">Average speed since start (weekly columns are not a week apart)</div>'
-      : (sc.recentFinished ? `<div class="bf-sub">Finished in the last 3 weeks: ${esc(sc.recentFinished.join(', '))}</div>` : '');
-    const m = s.movement;
-    const last = m?.comparable
-      ? `<span title="${esc(m.text)}">${m.percentChange > 0 ? '+' : ''}${esc(num(m.percentChange))} pts</span>`
-      : `<span title="${esc(m?.text || 'No comparison available')}">—</span>`;
-    const c = s.counts;
-    const why = s.statusReasons?.[0] ? `<div class="bf-why">${esc(s.statusReasons[0])}</div>` : '';
-    const note = s.statusNote ? `<div class="bf-why">${esc(s.statusNote)}</div>` : '';
-    return `<tr>${name}<td>${chip(s.overall)}<div class="bf-sub">${esc(s.reportingWeek || '')} · ${esc(fmtD(s.statusDate))}</div>${why}${note}</td>`
-      + `<td class="num">${s.groups.complete} of ${s.groups.total}</td><td class="num">${c.finished}</td><td class="num">${c.wip}</td>`
-      + `<td class="num">${c.blocked}</td><td class="num">${c.waiting}</td><td class="num">${c.notStarted}</td>`
-      + `<td class="num">${esc(num(s.pctByWeight))}</td><td class="num">${esc(num(s.timeElapsed))}</td><td><div>Target ${esc(fmtD(sc.target))}</div>${fc}${how}</td><td>${last}</td></tr>`;
+    const due = `<td>${s.target ? esc(fmtD(s.target)) : '<i>Not set</i>'}</td>`;
+    const stage = `<td>${s.stage ? esc(s.stage) : '—'}</td>`;
+    const who = `<td>${s.people?.length ? esc(s.people.join(', ')) : '—'}</td>`;
+    if (s.noData) return `<tr>${name}${due}${stage}${who}<td><i>No weekly status yet</i></td></tr>`;
+    const b = s.blockers;
+    const lines = [];
+    if (b.stuck) lines.push(`<div class="bf-late">${esc(plural(b.stuck, 'task'))} stuck</div>`);
+    if (b.waiting) lines.push(`<div class="bf-late">${esc(plural(b.waiting, 'task'))} waiting on others</div>`);
+    if (b.inputs) lines.push(`<div>${esc(plural(b.inputs, 'input'))} pending</div>`);
+    return `<tr>${name}${due}${stage}${who}<td>${lines.length ? lines.join('') : '<span class="bf-ok">None</span>'}</td></tr>`;
   }).join('');
   return `<table class="bf-table">${head}${body}</table>`;
 }
@@ -274,8 +270,7 @@ function attentionBlock(brief) {
  */
 export function renderBriefHTML(brief, conclusion, { engineLines = [], screen = true } = {}) {
   if (!brief.sites.length) return '<div class="bf"><p>No sites are selected.</p></div>';
-  const p = brief.portfolio.pace;
-  const paceCls = { GREEN: 'green', AMBER: 'amber', RED: 'red' }[p.rag] || 'none';
+  const avg = brief.portfolio.average;
   const t = brief.portfolio.totals;
   const warn = screen && brief.privacy.flagged
     ? `<div class="bf-warn"><b>Check before sharing or sending to an AI:</b> possible personal or place names were found in ${esc(brief.privacy.sites.join(', '))}. The check is a guess and only warns.</div>` : '';
@@ -284,11 +279,10 @@ export function renderBriefHTML(brief, conclusion, { engineLines = [], screen = 
 <div class="bf-head"><h1>Site progress brief</h1>
 <div class="bf-meta">Run ${esc(fmtRun(brief.title.runAt))} · Workbook: ${esc(brief.title.workbook || '—')} · Sites tracked (${brief.title.siteCount}): <b>${esc(brief.title.sites.join(', '))}</b></div></div>
 ${warn}${warnings}${attentionBlock(brief)}
-<div class="bf-overall"><div><span class="bf-paceword bf-pace-${paceCls}">Overall: ${esc(p.word)}</span>
-<div class="bf-note">${p.ratio != null ? `Work done is ${Math.round(p.ratio * 100)}% of what was expected by now (pace ${esc(p.ratio)}), counting ${p.sitesCounted} of ${p.sitesTotal} site${p.sitesTotal === 1 ? '' : 's'}` : esc(p.word)}${p.trend ? ` · ${esc(p.trend.text)}` : ''}</div>
-${p.softened ? '<div class="bf-note">Every counted site is forecast to finish by its target, so this reads Needs attention rather than Behind.</div>' : ''}${p.raised ? '<div class="bf-note">At least one counted site is Behind, so this is not On track.</div>' : ''}
-<div class="bf-note">${esc(num(brief.portfolio.overallPctByWeight))}% of the work is complete across ${brief.portfolio.sitesWithData} site${brief.portfolio.sitesWithData === 1 ? '' : 's'} with data · ${t.groupsComplete} of ${t.groupsTotal} task groups finished · ${t.finished} of ${t.tasks} tasks done · ${t.wip} in progress · ${t.blocked + t.waiting} stuck or waiting</div>
-${p.excluded?.length ? `<div class="bf-note">Not counted in pace: ${p.excluded.map((e) => `${esc(e.code)} (${esc(e.reason)})`).join(', ')}</div>` : ''}</div>
+<div class="bf-overall"><div>${avg
+  ? `<span class="bf-paceword bf-band-${avg.band}">Overall: ${esc(avg.pct)}% complete</span>
+<div class="bf-note">Average of ${avg.sites} site${avg.sites === 1 ? '' : 's'} · ${t.finished} of ${t.tasks} tasks done · ${t.wip} in progress · ${t.blocked + t.waiting} stuck or waiting</div>`
+  : '<span class="bf-paceword bf-band-none">Overall: no progress data yet</span>'}</div>
 <div class="bf-chart">${chartSVG(brief)}</div></div>
 <h2>Sites at a glance</h2>${sitesTable(brief)}
 ${groupsBlocks(brief)}
@@ -296,7 +290,7 @@ ${prerequisitesBlock(brief)}
 ${blockedBlock(brief)}
 ${scopeBlock(brief)}
 ${conclusionBlock(brief, conclusion, engineLines)}
-<div class="bf-foot">All figures are calculated by the app from the workbook; only text marked AI-written was produced by an AI. <b>What the statuses mean.</b><ul class="bf-legend">${LEGEND.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></div>
+<div class="bf-foot">All figures are calculated by the app from the workbook; only text marked AI-written was produced by an AI.<ul class="bf-legend">${BAND_LEGEND.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></div>
 </div>`;
 }
 

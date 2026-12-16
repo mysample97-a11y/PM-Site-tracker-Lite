@@ -36,7 +36,9 @@ const { buildBrief, overallPace, engineSummary, PACE_BANDS, STALE_DAYS } = await
 const { dropMilestoneColumns, unregisteredSheets, otherProblems } = await import('../js/core/normalise.js');
 const { irregularWeeks, calendarForecast, scheduleRating, combineStatus } = await import('../js/core/schedule.js');
 const { parseScopeRows, attachScope, scopeNumbersIn, scopeSummary } = await import('../js/core/scope.js');
-const { statusWord, plainStatus, LEGEND } = await import('../js/core/words.js');
+const { statusWord, plainStatus, LEGEND, BANDS, bandFor, BAND_LEGEND } = await import('../js/core/words.js');
+const { splitResources, attachRegister } = await import('../js/core/register.js');
+const { activityLabel } = await import('../js/core/briefview.js');
 
 let pass = 0, fail = 0;
 const failures = [];
@@ -236,10 +238,7 @@ const NOW = new Date(2026, 1, 16, 9, 30);   // Mon 16 Feb 2026, local
   const b = buildBrief(model, { codes: ['F-01'], now: NOW });
   const lines = engineSummary(b);
   const text = lines.join(' ');
-  check('fallback states the overall status and how far along', /behind/.test(lines[0]) && /61%/.test(lines[0]), lines[0]);
-  check('fallback names the site and its forecast gap', /F-01/.test(text) && /days after the 2026-03-01 target/.test(text), text);
   check('fallback counts stuck tasks', /2 tasks stuck or waiting/.test(text), text);
-  check('fallback counts pending prerequisites', /1 prerequisite pending/.test(text), text);
   check('fallback does not advise', !/should|recommend|reallocate/i.test(text), text);
   check('fallback of a one-site brief does not mention other sites', !/F-02/.test(text));
 }
@@ -317,10 +316,10 @@ const NOW = new Date(2026, 1, 16, 9, 30);   // Mon 16 Feb 2026, local
   const hdr = w3.find((w) => w.id === 'Q-HDR');
   check('a copied tab is flagged RED, naming both codes', hdr?.severity === 'RED' && /Sheet header code = F-01; register row = F-03/.test(hdr.text), hdr?.text);
   check('the flag says what to do about it', /Set the sheet header code to F-03/.test(hdr?.text || ''));
-  check('missing register dates are flagged', w3.some((w) => w.id === 'NO-START') && w3.some((w) => w.id === 'NO-TARGET'));
+  check('a missing submission date is flagged; a missing start date no longer is (nothing shown depends on it)', w3.some((w) => w.id === 'NO-TARGET' && /No submission date in the register/.test(w.text)) && !w3.some((w) => w.id === 'NO-START'));
   check('the ignored column is flagged', w3.some((w) => w.id === 'COLUMN' && /"Submission"/.test(w.text) && /left out/.test(w.text)));
   check('a clean site has no warnings', b.sites.find((s) => s.code === 'F-01').warnings.length === 0);
-  check('warnings are gathered on the brief, wrong-site ones first', b.dataWarnings.length >= 4 && b.dataWarnings[0].severity === 'RED' && b.dataWarnings[0].site === 'F-03');
+  check('warnings are gathered on the brief, wrong-site ones first', b.dataWarnings.length >= 3 && b.dataWarnings[0].severity === 'RED' && b.dataWarnings[0].site === 'F-03');
   check('every warning names its site', b.dataWarnings.every((w) => w.site === 'F-03'));
   check('the warning text never repeats a task or place name', !JSON.stringify(b.dataWarnings).includes('Foundations'));
 
@@ -422,7 +421,7 @@ const NOW = new Date(2026, 1, 16, 9, 30);   // Mon 16 Feb 2026, local
   irr.sites[0].detail.weeks[2].end = '2026-01-30';
   const is = buildBrief(irr, { codes: ['F-01'], now: NOW }).sites[0];
   check('irregular columns: the forecast switches to average speed since start', is.schedule.forecastReliable === false && is.schedule.forecastMethod === 'average speed since start' && is.schedule.forecastDate === '2026-04-19' && is.schedule.varianceDays === 49, JSON.stringify(is.schedule));
-  check('and the page says why', is.warnings.some((w) => w.id === 'WEEKS' && /12 days between W02 and W03/.test(w.text) && /average speed since the site started/.test(w.text)));
+  check('irregular weekly columns no longer raise a warning (the work line states the date it compares with)', !is.warnings.some((w) => w.id === 'WEEKS'));
   check('the recent-finishing rate is not shown for a grid it cannot be trusted on', is.schedule.recentFinished === null);
 
   const early = await fixture();
@@ -455,7 +454,6 @@ const NOW = new Date(2026, 1, 16, 9, 30);   // Mon 16 Feb 2026, local
   check('with a previous file, the pace trend is given', !!tr && typeof tr.before === 'number' && tr.now === 0.61 && tr.before < tr.now, JSON.stringify(tr));
   check('and says which way it is going, in words', /Pace was \d\.\d+ in the previous file and is 0\.61 now: (improving|slipping|steady)\./.test(tr?.text || ''), tr?.text);
   check('no previous file, no trend', buildBrief(base, { codes: ['F-01'], now: NOW }).portfolio.pace.trend === undefined);
-  check('the trend reaches the plain-language summary', engineSummary(tb)[0].includes('Pace was'));
 
   // Duplicate task IDs
   const dup = await fixture();
@@ -544,6 +542,124 @@ const NOW = new Date(2026, 1, 16, 9, 30);   // Mon 16 Feb 2026, local
   const pb = buildBrief(dirty, { codes: ['F-01'], now: NOW });
   check('a name-like phrase in the Scope table is flagged, by location only', pb.sites[0].privacy.flagged && pb.sites[0].privacy.locations.includes('Scope row 0') && !JSON.stringify(pb.sites[0].privacy).includes('John Smith'), JSON.stringify(pb.sites[0].privacy));
   check('a site without a Scope table is not an error', buildBrief(await fixture(), { codes: ['F-01'], now: NOW }).sites[0].scope.found === false);
+}
+
+
+/* ------------- 13. the simplified brief: colour bands, average, work this week, people, stage ------------- */
+{
+  // Bands: completion only, boundaries belong to the higher band
+  const k = (n) => bandFor(n)?.key;
+  check('below 30% is red', k(0) === 'red' && k(12) === 'red' && k(29.9) === 'red');
+  check('30% is orange, up to just under 60%', k(30) === 'orange' && k(45.5) === 'orange' && k(59.9) === 'orange');
+  check('60% is green, up to just under 90%', k(60) === 'green' && k(76.9) === 'green' && k(89.9) === 'green');
+  check('90% and above is blue, including 100%', k(90) === 'blue' && k(95) === 'blue' && k(100) === 'blue');
+  check('no number means no band', bandFor(null) === null && bandFor(undefined) === null && bandFor(NaN) === null);
+  check('the four bands have distinct literal colours', new Set(BANDS.map((b) => b.color)).size === 4 && BANDS.every((b) => /^#[0-9A-F]{6}$/.test(b.color)));
+  check('the legend states every band in numbers', /red below 30%; orange 30% to under 60%; green 60% to under 90%; blue 90% and above/.test(BAND_LEGEND[0]), BAND_LEGEND[0]);
+
+  const base = await fixture();
+  const b = buildBrief(base, { codes: ['F-01'], now: NOW });
+  const s1 = b.sites[0];
+  check('F-01 is 45.5% complete, so orange', s1.pctByWeight === 45.5 && s1.band === 'orange');
+  check('days to the submission date (16 Feb to 1 Mar = 13)', s1.daysToSubmission === 13);
+  check('blockers are counted: 1 stuck, 1 waiting, 1 input pending', JSON.stringify(s1.blockers) === '{"stuck":1,"waiting":1,"inputs":1}', JSON.stringify(s1.blockers));
+  check('who is working falls back to the people named on the tasks', JSON.stringify(s1.people) === '["R2","R3","R4"]', JSON.stringify(s1.people));
+  check('the chart data carries band and activity', b.portfolio.chart[0].band === 'orange' && b.portfolio.chart[0].activity.known === true);
+
+  // Overall is the SIMPLE average of the sites' percentages
+  const two = await fixture();
+  const f1 = two.sites[0];
+  const clone = JSON.parse(JSON.stringify(f1));
+  clone.code = 'F-07';
+  for (const t of clone.detail.tasks) { t.weight = (t.weight || 1) * 2; for (let i = 0; i < t.weekly.length; i++) if (t.weekly[i] && t.weekly[i] !== STATUS.NA) t.weekly[i] = STATUS.FINISHED; }
+  for (const c of clone.detail.categories) c.weekly = c.weekly.map((x) => x);
+  two.sites.push(clone);
+  const tb = buildBrief(two, { codes: ['F-01', 'F-07'], now: NOW });
+  check('the second site is 100% complete', tb.sites[1].pctByWeight === 100 && tb.sites[1].band === 'blue', String(tb.sites[1].pctByWeight));
+  check('overall is the simple average, so every site counts equally: (45.5 + 100) / 2 = 72.8', tb.portfolio.average.pct === 72.8 && tb.portfolio.average.sites === 2 && tb.portfolio.average.band === 'green', JSON.stringify(tb.portfolio.average));
+  check('a weighted figure would differ, which is why the rule is stated', tb.portfolio.overallPctByWeight !== 72.8, String(tb.portfolio.overallPctByWeight));
+  check('a site with no data is not in the average', buildBrief(base, { codes: ['F-01', 'F-02'], now: NOW }).portfolio.average.sites === 1);
+  check('no site with data gives no average', buildBrief(base, { codes: ['F-02'], now: NOW }).portfolio.average === null);
+
+  // Work this week
+  const a0 = s1.activity;
+  check('no change between W05 and W06 reads as no work', a0.known && a0.worked === false && a0.changed === 0 && a0.since === '2026-02-08' && a0.gapDays === 7 && a0.source === 'same-workbook', JSON.stringify(a0));
+  const act = async (edit) => { const m = await fixture(); edit(m.sites[0].detail.tasks); return buildBrief(m, { codes: ['F-01'], now: NOW }).sites[0].activity; };
+  const byId = (ts, id) => ts.find((t) => t.id === id);
+  const started = await act((ts) => { byId(ts, 'T020-07').weekly[5] = STATUS.WIP; });
+  check('a task started this week counts as work', started.worked && started.changed === 1 && started.started === 1 && started.finished === 0, JSON.stringify(started));
+  const finishedAct = await act((ts) => { byId(ts, 'T020-03').weekly[5] = STATUS.FINISHED; });
+  check('a task finished this week counts as work', finishedAct.worked && finishedAct.finished === 1 && finishedAct.started === 0);
+  const back = await act((ts) => { byId(ts, 'T020-02').weekly[5] = STATUS.WIP; });
+  check('a finished task moved back is counted separately', back.worked && back.movedBack === 1 && back.finished === 0, JSON.stringify(back));
+  const na = await act((ts) => { byId(ts, 'T020-08').weekly[5] = STATUS.NOT_STARTED; });
+  check('a change to or from N/A is not work', !na.worked && na.changed === 0, JSON.stringify(na));
+  const many = await act((ts) => { byId(ts, 'T020-07').weekly[5] = STATUS.WIP; byId(ts, 'T020-03').weekly[5] = STATUS.FINISHED; byId(ts, 'T020-09').weekly[5] = STATUS.WIP; });
+  check('several changes are added up', many.changed === 3 && many.started === 2 && many.finished === 1, JSON.stringify(many));
+
+  const first = await fixture();
+  const d = first.sites[0].detail;
+  d.weeks = d.weeks.slice(0, 1); for (const t of d.tasks) t.weekly = t.weekly.slice(0, 1); for (const c of d.categories) c.weekly = c.weekly.slice(0, 1);
+  const fa = buildBrief(first, { codes: ['F-01'], now: NOW }).sites[0].activity;
+  check('a first update has nothing to compare with, and says so', fa.known === false && /first update/.test(fa.reason), JSON.stringify(fa));
+
+  // against last week's uploaded file
+  const prev = await fixture();
+  for (const t of prev.sites[0].detail.tasks) t.weekly[5] = null;
+  for (const c of prev.sites[0].detail.categories) c.weekly[5] = null;
+  prev.sites[0].detail.tasks.find((t) => t.id === 'T020-02').weekly[4] = STATUS.NOT_STARTED;
+  const ua = buildBrief(base, { codes: ['F-01'], previousModel: prev, now: NOW }).sites[0].activity;
+  check('with last week\'s file, it compares with that file', ua.source === 'uploaded' && ua.known && ua.worked && ua.finished === 1 && ua.since === '2026-02-08', JSON.stringify(ua));
+  const same = buildBrief(base, { codes: ['F-01'], previousModel: base, now: NOW }).sites[0].activity;
+  check('the same week uploaded again is not a comparison', same.known === false && /same week/.test(same.reason));
+  const other = await fixture(); other.sites[0].code = 'Z-99';
+  const mis = buildBrief(base, { codes: ['F-01'], previousModel: other, now: NOW }).sites[0].activity;
+  check('a site missing from last week\'s file is said, not guessed', mis.known === false && /not in the previous file/.test(mis.reason));
+  const added = await fixture();
+  added.sites[0].detail.tasks.push({ ...JSON.parse(JSON.stringify(added.sites[0].detail.tasks[0])), id: 'T999-01', weekly: [null, null, null, null, STATUS.NOT_STARTED, STATUS.WIP] });
+  const ad = buildBrief(added, { codes: ['F-01'], previousModel: prev, now: NOW }).sites[0].activity;
+  check('a task that is not in last week\'s file is counted as added, not as work', ad.added === 1, JSON.stringify(ad));
+
+  // the words
+  check('label: no work this week', activityLabel({ known: true, worked: false, gapDays: 7, since: '2026-02-08' }) === 'No work done this week');
+  check('label: work this week, plural', activityLabel({ known: true, worked: true, changed: 3, gapDays: 7, since: '2026-02-08' }) === 'Work done this week: yes, 3 tasks changed status');
+  check('label: work this week, singular', activityLabel({ known: true, worked: true, changed: 1, gapDays: 7, since: '2026-02-08' }) === 'Work done this week: yes, 1 task changed status');
+  check('label: a longer gap names the date instead of "this week"', activityLabel({ known: true, worked: false, gapDays: 14, since: '2026-02-01' }) === 'No work done since 1 Feb 2026' && activityLabel({ known: true, worked: true, changed: 2, gapDays: 30, since: '2026-02-01' }) === 'Work done since 1 Feb 2026: yes, 2 tasks changed status');
+  check('label: nothing to compare with', /^No earlier update to compare with \(first update/.test(activityLabel(fa)) && activityLabel(null) === 'No earlier update to compare with');
+
+  // Register extras
+  check('resources are split on commas, slashes and ampersands', splitResources('R5,R3, R4 / R1 & R2').join() === 'R5,R3,R4,R1,R2');
+  check('repeats and dashes are dropped', splitResources('R1, r1, R1').join() === 'R1' && splitResources('-').length === 0 && splitResources('').length === 0 && splitResources(null).length === 0);
+  const reg = await fixture();
+  attachRegister(reg, { sheets: [{ name: 'Sites', rows: [['Notes'], ['Site code', 'Description', 'Resource (R code)'], ['F-01', 'x', 'R5,R3,R4'], ['F-02', 'y', null]] }] });
+  check('the register\'s Resource column is read, wherever the header row is', JSON.stringify(reg.sites[0].resources) === '["R5","R3","R4"]' && reg.sites[1].resources.length === 0, JSON.stringify(reg.sites.map((x) => x.resources)));
+  check('and it wins over the people named on tasks', JSON.stringify(buildBrief(reg, { codes: ['F-01'], now: NOW }).sites[0].people) === '["R5","R3","R4"]');
+  const noCol = await fixture();
+  attachRegister(noCol, { sheets: [{ name: 'Sites', rows: [['Site code', 'Description'], ['F-01', 'x']] }] });
+  check('a register with no resource column leaves people to the fallback', noCol.sites[0].resources.length === 0 && buildBrief(noCol, { codes: ['F-01'], now: NOW }).sites[0].people.length === 3);
+  check('a workbook with no register is not an error', attachRegister(await fixture(), { sheets: [] }).sites.length === 2);
+  const stage = await fixture(); stage.sites[0].currentCategory = 'Design revision & Comments update';
+  check('the current stage comes from the register', buildBrief(stage, { codes: ['F-01'], now: NOW }).sites[0].stage === 'Design revision & Comments update');
+  check('a no-data site still carries its submission date, stage and people for the table', (() => { const nb = buildBrief(reg, { codes: ['F-02'], now: NOW }).sites[0]; return nb.noData && nb.target === '2026-04-01' && Array.isArray(nb.people); })());
+
+  // Fallback summary (no AI)
+  const lines = engineSummary(b);
+  check('summary: overall is the average, in plain words', lines[0] === 'Overall: 45.5% complete, the average of 1 site.', lines[0]);
+  const line = lines.find((l) => l.startsWith('F-01'));
+  check('summary: a submission 13 days away with 54.5% to do is called out', /13 days to the submission date with 54\.5% of the work still to do/.test(line), line);
+  check('summary: no work since the previous update is called out', /no work since 2026-02-08/.test(line), line);
+  check('summary: stuck, waiting and pending inputs are counted', /2 tasks stuck or waiting/.test(line) && /1 input pending/.test(line), line);
+  check('summary: no pace, no forecast, no status words', !/pace|forecast|behind|on track|needs attention/i.test(lines.join(' ')), lines.join(' | '));
+  check('summary does not advise', !/should|recommend|reallocate/i.test(lines.join(' ')));
+  const past = await fixture(); past.sites[0].target = '2026-02-01';
+  check('summary: a passed submission date is called out', /15 days past the submission date with 54\.5% of the work still to do/.test(engineSummary(buildBrief(past, { codes: ['F-01'], now: NOW })).join(' ')));
+  const red = JSON.parse(JSON.stringify(b)); red.sites[0].band = 'red'; red.sites[0].pctByWeight = 12;
+  const redText = engineSummary(red).join(' ');
+  check('summary: a site under 30% is called out, in plain words', /only 12% complete[;.]/.test(redText), redText);
+  check('summary: even for a red site there is no pace, forecast or status wording', !/pace|forecast|behind|on track|needs attention/i.test(redText), redText);
+  const far = await fixture(); far.sites[0].target = '2026-06-01';
+  check('summary: a distant submission date is not raised', !/to the submission date/.test(engineSummary(buildBrief(far, { codes: ['F-01'], now: NOW })).join(' ')));
+  check('summary: a no-data site is listed with its reason', engineSummary(buildBrief(reg, { codes: ['F-01', 'F-02'], now: NOW })).some((l) => /^F-02: no progress data/.test(l)));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

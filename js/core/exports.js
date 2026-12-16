@@ -8,15 +8,16 @@
  *           exact HTML shown on screen, so what you reviewed is what prints.
  *
  * Word and Excel cannot hold the SVG chart, so they carry the same figures as a
- * "Progress by site" table. The PDF has the chart.
+ * "Progress by site" table (percentage, bar colour, and whether work was done).
+ * The PDF has the chart.
  *
  * Exports are built from the brief, which already holds only the sites that were
  * selected. They never walk the workbook, so an unselected site cannot appear.
  */
 
 import { downloadBlob } from './util.js';
-import { buildPrintHTML, fmtD, fmtRun } from './briefview.js';
-import { statusWord, plainStatus, LEGEND } from './words.js';
+import { buildPrintHTML, fmtD, fmtRun, activityLabel } from './briefview.js';
+import { plainStatus, bandFor, BAND_LEGEND } from './words.js';
 
 const stamp = (brief) => brief.title.reportDate || new Date().toISOString().slice(0, 10);
 const nv = (v) => (v == null ? '' : v);
@@ -46,23 +47,22 @@ export function conclusionLines(brief, conclusion, engineLines) {
   return out;
 }
 
-const varianceWords = (v) => (v > 0 ? `${v} day${v === 1 ? '' : 's'} late` : v < 0 ? `${-v} day${v === -1 ? '' : 's'} early` : 'on target');
-const sitesRows = (brief) => brief.sites.map((s) => {
-  if (s.noData) return [s.code, 'No data', '', '', '', '', '', '', '', '', s.reason, ''];
-  const sc = s.schedule;
-  const how = !sc.forecastReliable && sc.forecastMethod ? ' (average speed since start; weekly columns are not a week apart)' : '';
-  return [
-    s.code, statusWord(s.overall), `${s.groups.complete} of ${s.groups.total}`,
-    s.counts.finished, s.counts.wip, s.counts.blocked, s.counts.waiting, s.counts.notStarted,
-    s.pctByWeight, nv(s.timeElapsed),
-    `Target ${fmtD(sc.target)}; ${sc.forecastDate ? `forecast ${fmtD(sc.forecastDate)}${sc.varianceDays != null ? ` (${varianceWords(sc.varianceDays)})` : ''}${how}` : 'no forecast'}`,
-    s.movement?.comparable ? `${s.movement.percentChange > 0 ? '+' : ''}${s.movement.percentChange} pts` : '',
-  ];
-});
-const SITES_HEAD = ['Site', 'Status', 'Task groups finished', 'Done', 'In progress', 'Stuck', 'Waiting on others', 'Not started', '% done', '% of time used', 'Target and forecast', 'Since last week'];
+const blockersText = (s) => {
+  if (s.noData) return 'No weekly status yet';
+  const b = s.blockers;
+  const parts = [];
+  if (b.stuck) parts.push(`${b.stuck} task${b.stuck === 1 ? '' : 's'} stuck`);
+  if (b.waiting) parts.push(`${b.waiting} task${b.waiting === 1 ? '' : 's'} waiting on others`);
+  if (b.inputs) parts.push(`${b.inputs} input${b.inputs === 1 ? '' : 's'} pending`);
+  return parts.length ? parts.join('; ') : 'None';
+};
+const sitesRows = (brief) => brief.sites.map((s) => [
+  s.code, s.target ? fmtD(s.target) : 'Not set', s.stage || '', (s.people || []).join(', '), blockersText(s),
+]);
+const SITES_HEAD = ['Site', 'Submission date', 'Current stage', 'Resources working', 'Stuck, waiting or inputs pending'];
 
-const progressRows = (brief) => brief.portfolio.chart.map((c) => [c.code, c.pctByWeight, c.submitted ? 'submitted' : nv(c.timeElapsed), c.rag ? statusWord(c.rag) : '']);
-const PROGRESS_HEAD = ['Site', '% of work complete', '% of time used', 'Status'];
+const progressRows = (brief) => brief.portfolio.chart.map((c) => [c.code, c.pctByWeight, bandFor(c.pctByWeight)?.name || '', activityLabel(c.activity)]);
+const PROGRESS_HEAD = ['Site', '% complete', 'Bar colour', 'Work done'];
 
 const groupRows = (brief) => brief.sites.filter((s) => !s.noData).flatMap((s) =>
   s.groups.rows.map((g) => [s.code, g.name, g.done, g.wip, g.blocked, g.waiting, g.notStarted, g.pending, g.complete ? 'Yes' : '']));
@@ -90,10 +90,7 @@ const titleRows = (brief) => [
   ['Run', fmtRun(brief.title.runAt)],
   ['Workbook', nv(brief.title.workbook)],
   [`Sites tracked (${brief.title.siteCount})`, brief.title.sites.join(', ')],
-  ['Overall', `${brief.portfolio.pace.word}${brief.portfolio.pace.ratio != null ? ` (work done is ${Math.round(brief.portfolio.pace.ratio * 100)}% of the progress expected by now; pace ${brief.portfolio.pace.ratio})` : ''}`],
-  ...(brief.portfolio.pace.trend ? [['Trend', brief.portfolio.pace.trend.text]] : []),
-  ['Pace counts', `${brief.portfolio.pace.sitesCounted} of ${brief.portfolio.pace.sitesTotal} sites${brief.portfolio.pace.excluded.length ? `; not counted: ${brief.portfolio.pace.excluded.map((e) => `${e.code} (${e.reason})`).join(', ')}` : ''}`],
-  ['Work complete across sites', `${nv(brief.portfolio.overallPctByWeight)}%`],
+  ['Overall', brief.portfolio.average ? `${brief.portfolio.average.pct}% complete (average of ${brief.portfolio.average.sites} site${brief.portfolio.average.sites === 1 ? '' : 's'})` : 'No progress data yet'],
 ];
 
 const warningRows = (brief) => (brief.dataWarnings || []).map((w) => [w.site, w.severity === 'RED' ? 'Check: may be the wrong site' : 'Check', w.text]);
@@ -108,14 +105,14 @@ export function buildBriefWorkbook(brief, conclusion, engineLines = [], XLSX = w
     if (widths) ws['!cols'] = widths.map((w) => ({ wch: w }));
     XLSX.utils.book_append_sheet(wb, ws, name);
   };
-  add('Brief', [...titleRows(brief), [], SITES_HEAD, ...sitesRows(brief), [], ['Progress by site'], PROGRESS_HEAD, ...progressRows(brief)],
-    [26, 16, 18, 8, 8, 9, 11, 11, 9, 52, 16]);
+  add('Brief', [...titleRows(brief), [], ['Progress by site'], PROGRESS_HEAD, ...progressRows(brief), [], ['Sites at a glance'], SITES_HEAD, ...sitesRows(brief)],
+    [28, 22, 40, 32, 60]);
   add('Data warnings', [WARN_HEAD, ...(warningRows(brief).length ? warningRows(brief) : [['', '', 'None found']])], [8, 28, 120]);
   add('Task groups', [GROUP_HEAD, ...groupRows(brief)], [8, 34, 8, 8, 9, 11, 12, 9, 14]);
   add('Prerequisites', [PREQ_HEAD, ...preqRows(brief)], [8, 8, 36, 12, 15, 34, 24]);
   add('Scope', [['Scope summary'], ...(scopeSummaryRows(brief).length ? scopeSummaryRows(brief) : [['', 'No Scope table was found for the selected sites.']]), [], SCOPE_HEAD, ...scopeRows(brief)], [8, 6, 46, 16, 46, 14, 13, 40]);
   add('Blocked and waiting', [BLOCKED_HEAD, ...blockedRows(brief)], [8, 10, 36, 24, 10, 8, 10, 46, 12]);
-  add('What the words mean', [['Status'], ...LEGEND.map((l) => [l])], [140]);
+  add('How to read the colours', [['Colours and wording'], ...BAND_LEGEND.map((l) => [l])], [140]);
   add('Conclusion', [['Source', 'Site', 'Text'], ...conclusionLines(brief, conclusion, engineLines).map((l) => [l.label, l.site, l.text])], [26, 8, 120]);
   return wb;
 }
@@ -153,24 +150,20 @@ export function buildBriefRTF(brief, conclusion, engineLines = []) {
   const head = '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}}{\\colortbl;\\red241\\green239\\blue250;}'
     + '\\landscape\\paperw16838\\paperh11906\\margl720\\margr720\\margt720\\margb720\\fs18 ';
   const t = brief.portfolio.totals;
-  const pc = brief.portfolio.pace;
+  const avg = brief.portfolio.average;
   let body = `\\pard\\sa60\\b\\fs36 Site progress brief\\b0\\fs18\\par `
     + p(`Run ${fmtRun(brief.title.runAt)}  |  Workbook: ${brief.title.workbook || '-'}  |  Sites tracked (${brief.title.siteCount}): ${brief.title.sites.join(', ')}`, { i: true });
-  body += p(`Overall: ${pc.word}${pc.ratio != null ? ` (work done is ${Math.round(pc.ratio * 100)}% of the progress expected by now)` : ''}. `
-    + `${nv(brief.portfolio.overallPctByWeight)}% of work complete. ${t.groupsComplete} of ${t.groupsTotal} task groups finished; `
-    + `${t.finished} of ${t.tasks} tasks done; ${t.wip} in progress; ${t.blocked + t.waiting} stuck or waiting.`, { b: true });
-  if (pc.trend) body += p(pc.trend.text, { i: true });
-  if (brief.portfolio.pace.excluded.length) {
-    body += p(`Pace counts ${brief.portfolio.pace.sitesCounted} of ${brief.portfolio.pace.sitesTotal} sites. Not counted: ${brief.portfolio.pace.excluded.map((e) => `${e.code} (${e.reason})`).join(', ')}.`, { i: true });
-  }
+  body += p(avg
+    ? `Overall: ${avg.pct}% complete (average of ${avg.sites} site${avg.sites === 1 ? '' : 's'}). ${t.finished} of ${t.tasks} tasks done; ${t.wip} in progress; ${t.blocked + t.waiting} stuck or waiting.`
+    : 'Overall: no progress data yet.', { b: true });
   if (brief.dataWarnings?.length) {
     body += h('Check before relying on this brief');
     for (const w of brief.dataWarnings) body += p(`${w.severity === 'RED' ? '[Check: may be the wrong site] ' : ''}${w.site}: ${w.text}`);
   }
   if (brief.privacy.flagged) body += p(`Check before sharing: possible personal or place names were found in ${brief.privacy.sites.join(', ')}.`, { i: true });
 
-  body += h('Sites at a glance') + rtfTable(SITES_HEAD, sitesRows(brief), [1000, 1100, 1100, 650, 800, 700, 900, 900, 650, 800, 3800, 1000]);
-  body += h('Progress by site') + rtfTable(PROGRESS_HEAD, progressRows(brief), [1500, 2500, 2500, 1500]);
+  body += h('Progress by site') + rtfTable(PROGRESS_HEAD, progressRows(brief), [1300, 1500, 1800, 7000]);
+  body += h('Sites at a glance') + rtfTable(SITES_HEAD, sitesRows(brief), [1200, 1900, 4200, 2600, 3500]);
   const groups = groupRows(brief);
   if (groups.length) body += h('Task groups') + rtfTable(GROUP_HEAD, groups, [900, 3800, 900, 900, 1000, 1200, 1200, 1000, 1500]);
   body += h('Pending inputs (prerequisites)');
@@ -190,8 +183,8 @@ export function buildBriefRTF(brief, conclusion, engineLines = []) {
   body += h('Conclusion');
   for (const l of conclusionLines(brief, conclusion, engineLines)) body += p(`[${l.label}]${l.site ? ` ${l.site}:` : ''} ${l.text}`);
   body += p('All figures are calculated by the app from the workbook. Only text marked AI-written was produced by an AI.', { i: true });
-  body += h('What the statuses mean');
-  for (const l of LEGEND) body += p(l);
+  body += h('How to read the colours');
+  for (const l of BAND_LEGEND) body += p(l);
   return `${head}${body}}`;
 }
 

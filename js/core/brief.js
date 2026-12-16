@@ -12,7 +12,8 @@
 import { STATUS } from './parser.js';
 import { analyseSite, compareSites, lastReportedWeek, statusAt } from './engine.js';
 import { computeSiteReport, RED, AMBER, GREEN } from './report.js';
-import { statusWord } from './words.js';
+import { statusWord, bandFor } from './words.js';
+import { diffDays } from './util.js';
 import { irregularWeeks, calendarForecast, scheduleRating, combineStatus } from './schedule.js';
 import { scopeSummary } from './scope.js';
 
@@ -124,11 +125,55 @@ function movementFor(site, template, curA, previousModel) {
 /* One site                                                            */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Did any work happen since the previous update?
+ * Compares every task's status now with its status at the previous update: the
+ * previous column in the same sheet, or last week's file when one is loaded (it
+ * wins, because it is the real "last week"). A change to or from N/A is not work.
+ */
+function activityFor(site, previousModel, weekIndex) {
+  const d = site.detail;
+  let before, since, source;
+  if (previousModel) {
+    const prevSite = (previousModel.sites || []).find((x) => x.code === site.code);
+    if (!prevSite?.detail?.weeks?.length) return { known: false, reason: 'this site is not in the previous file' };
+    const pi = lastReportedWeek(prevSite.detail);
+    const byId = new Map();
+    for (const t of prevSite.detail.tasks) if (!byId.has(t.id)) byId.set(t.id, statusAt(t, pi));
+    before = (t) => (byId.has(t.id) ? byId.get(t.id) : undefined);
+    since = prevSite.detail.weeks[pi]?.end || null;
+    source = 'uploaded';
+    if (since && since === d.weeks[weekIndex]?.end) return { known: false, reason: 'the previous file reports the same week' };
+  } else {
+    if (weekIndex < 1) return { known: false, reason: 'first update, so there is nothing earlier to compare with' };
+    before = (t) => statusAt(t, weekIndex - 1);
+    since = d.weeks[weekIndex - 1]?.end || null;
+    source = 'same-workbook';
+  }
+  let changed = 0, finished = 0, started = 0, movedBack = 0, added = 0;
+  for (const t of d.tasks) {
+    const now = statusAt(t, weekIndex) ?? STATUS.NOT_STARTED;
+    if (now === STATUS.NA) continue;
+    const was = before(t);
+    if (was === undefined) { added++; continue; }
+    const b = was ?? STATUS.NOT_STARTED;
+    if (b === STATUS.NA || b === now) continue;
+    changed++;
+    if (now === STATUS.FINISHED) finished++;
+    else if (now === STATUS.WIP && b === STATUS.NOT_STARTED) started++;
+    else if (b === STATUS.FINISHED) movedBack++;
+  }
+  const statusEnd = d.weeks[weekIndex]?.end || null;
+  return { known: true, worked: changed > 0, changed, finished, started, movedBack, added, since, source, gapDays: since && statusEnd ? diffDays(since, statusEnd) : null };
+}
+
 function siteBrief(site, template, { previousModel, reportDate }) {
   const a = analyseSite(site, template);
   const base = {
     code: site.code, description: site.description || '', priority: site.priority || '',
     wave: site.wave || '', target: site.target || null,
+    stage: site.currentCategory || '',
+    people: site.resources || [],      // who is working on the site (R codes from the register)
   };
   if (a.noData) {
     return {
@@ -201,16 +246,10 @@ function siteBrief(site, template, { previousModel, reportDate }) {
   for (const f of rep.quality.findings) {
     if (f.id === 'Q-HDR') warnings.push({ id: 'Q-HDR', severity: 'RED', text: `${f.evidence} ${f.impact} ${f.correction}` });
   }
-  if (!site.start) warnings.push({ id: 'NO-START', severity: 'AMBER', text: 'No start date in the register, so time used and pace cannot be measured for this site.' });
-  if (!site.target) warnings.push({ id: 'NO-TARGET', severity: 'AMBER', text: 'No target submission date in the register, so the forecast cannot be compared with a target.' });
+  // (A missing start date no longer matters: nothing shown depends on it.)
+  if (!site.target) warnings.push({ id: 'NO-TARGET', severity: 'AMBER', text: 'No submission date in the register for this site.' });
   for (const c of site.detail.ignoredColumns || []) {
     warnings.push({ id: 'COLUMN', severity: 'AMBER', text: `The column "${c.label}"${c.end ? ` (${c.end})` : ''} was treated as a milestone, not a week, and left out.` });
-  }
-  if (grid.irregular && !submitted) {
-    warnings.push({
-      id: 'WEEKS', severity: 'AMBER',
-      text: `The weekly columns are not a week apart (${grid.worst.days} days between ${grid.worst.from} and ${grid.worst.to}${grid.count > 1 ? `, and ${grid.count - 1} more irregular gap${grid.count === 2 ? '' : 's'}` : ''}). The recent finishing rate would be overstated, so the forecast uses average speed since the site started instead.`,
-    });
   }
   const seen = new Map();
   for (const t of site.detail.tasks) seen.set(t.id, (seen.get(t.id) || 0) + 1);
@@ -229,10 +268,21 @@ function siteBrief(site, template, { previousModel, reportDate }) {
   const prevSite = previousModel ? (previousModel.sites || []).find((x) => x.code === site.code) : null;
   const scope = scopeSummary(site, prevSite, reportDate, (t) => statusAt(t, weekIndex));
   const scopeHits = scope.privacyLocations || [];
+  const activity = activityFor(site, previousModel, weekIndex);
+  const band = bandFor(pct);
+  const daysToSubmission = site.target ? diffDays(reportDate, site.target) : null;
+  const people = (site.resources && site.resources.length)
+    ? site.resources
+    : rep.resources.rows.map((r) => r.resource).filter(Boolean);
 
   return {
     ...base,
+    people,
     noData: false,
+    band: band?.key || null,
+    activity,
+    daysToSubmission,
+    blockers: { stuck: a.blockedCount, waiting: a.waitingCount, inputs: pendingInputs },
     reportingWeek: a.reportingWeek?.label || null,
     statusDate: m.statusDate,
     submitted,
@@ -434,8 +484,13 @@ export function buildBrief(model, opts = {}) {
       overallPctByWeight: totalWeight > 0 ? r1((doneWeight / totalWeight) * 100) : null,
       pace,
       chart: live.map((s) => ({
-        code: s.code, pctByWeight: s.pctByWeight, timeElapsed: s.timeElapsed, rag: s.overall, submitted: s.submitted,
+        code: s.code, pctByWeight: s.pctByWeight, band: s.band, activity: s.activity, submitted: s.submitted,
+        timeElapsed: s.timeElapsed, rag: s.overall,
       })),
+      average: live.length ? (() => {
+        const pct = r1(live.reduce((t, s) => t + s.pctByWeight, 0) / live.length);
+        return { pct, sites: live.length, band: bandFor(pct).key };
+      })() : null,
     },
     dataWarnings: sites.flatMap((s) => (s.warnings || []).map((w) => ({ site: s.code, ...w })))
       .sort((x, y) => (x.severity === y.severity ? 0 : x.severity === 'RED' ? -1 : 1)),
@@ -451,25 +506,28 @@ export function buildBrief(model, opts = {}) {
 
 /**
  * A plain, rule-based summary used when the AI is unavailable or has not been
- * run. Labelled as the engine's in the UI. It states facts; it does not advise.
+ * run. Labelled as the engine's in the UI. It states facts worth a second look;
+ * it does not advise and does not forecast.
  */
 export function engineSummary(brief) {
   const lines = [];
-  const p = brief.portfolio.pace;
-  lines.push(p.ratio != null
-    ? `Overall: ${p.word.toLowerCase()}. Work done is ${Math.round(p.ratio * 100)}% of the progress expected by now.${p.trend ? ` ${p.trend.text}` : ''}`
-    : `Overall: ${p.word.toLowerCase()}.`);
+  const avg = brief.portfolio.average;
+  lines.push(avg ? `Overall: ${avg.pct}% complete, the average of ${avg.sites} site${avg.sites === 1 ? '' : 's'}.` : 'Overall: no site has progress data yet.');
 
   for (const s of brief.sites) {
     if (s.noData) { lines.push(`${s.code}: no progress data (${s.reason})`); continue; }
     const bits = [];
-    if (s.overall !== GREEN) bits.push(statusWord(s.overall).toLowerCase());
-    if (s.schedule.varianceDays > 0 && s.schedule.forecastDate) {
-      bits.push(`forecast ${s.schedule.forecastDate} is ${s.schedule.varianceDays} days after the ${s.schedule.target} target`);
+    if (s.band === 'red') bits.push(`only ${s.pctByWeight}% complete`);
+    if (s.daysToSubmission != null && s.pctByWeight < 90) {
+      if (s.daysToSubmission < 0) bits.push(`${-s.daysToSubmission} day${s.daysToSubmission === -1 ? '' : 's'} past the submission date with ${r1(100 - s.pctByWeight)}% of the work still to do`);
+      else if (s.daysToSubmission <= 14) bits.push(`${s.daysToSubmission} day${s.daysToSubmission === 1 ? '' : 's'} to the submission date with ${r1(100 - s.pctByWeight)}% of the work still to do`);
     }
+    if (s.activity?.known && !s.activity.worked) bits.push(`no work since ${s.activity.since}`);
     const stuck = s.counts.blocked + s.counts.waiting;
     if (stuck) bits.push(`${stuck} task${stuck === 1 ? '' : 's'} stuck or waiting`);
-    if (s.prerequisites.pending.length) bits.push(`${s.prerequisites.pending.length} prerequisite${s.prerequisites.pending.length === 1 ? '' : 's'} pending`);
+    if (s.prerequisites.pending.length) bits.push(`${s.prerequisites.pending.length} input${s.prerequisites.pending.length === 1 ? '' : 's'} pending`);
+    const scopePending = s.scope?.found ? s.scope.counts.pending : 0;
+    if (scopePending) bits.push(`${scopePending} scope point${scopePending === 1 ? '' : 's'} pending`);
     if (bits.length) lines.push(`${s.code}: ${bits.join('; ')}.`);
   }
   return lines;

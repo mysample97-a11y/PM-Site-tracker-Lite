@@ -18,6 +18,7 @@ const { readWorkbook, parseWorkbook } = await import('../js/core/parser.js');
 const { buildBrief, engineSummary } = await import('../js/core/brief.js');
 const { dropMilestoneColumns, unregisteredSheets } = await import('../js/core/normalise.js');
 const { attachScope } = await import('../js/core/scope.js');
+const { attachRegister } = await import('../js/core/register.js');
 const { statusWord, plainStatus } = await import('../js/core/words.js');
 
 const args = process.argv.slice(2);
@@ -33,7 +34,7 @@ async function load(p) {
   const wb = await readWorkbook({
     name: path.basename(p), arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength),
   });
-  return attachScope(dropMilestoneColumns(parseWorkbook(wb)), wb);
+  return attachRegister(attachScope(dropMilestoneColumns(parseWorkbook(wb)), wb), wb);
 }
 
 const model = await load(file);

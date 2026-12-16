@@ -71,7 +71,6 @@ const reset = () => { AI.clearOverloadMemory(); AI._setOverloadWaits([1, 1, 1, 1
   const s = p.sites[0];
   check('payload names the site', s.site === 'F-01' && p.siteCodes.join() === 'F-01');
   check('payload carries the counts, in plain terms', s.tasks.done === 4 && s.tasks.inProgress === 2 && s.tasks.stuck === 1 && s.tasks.waitingOnOthers === 1 && s.tasks.notStarted === 2);
-  check('payload carries the status, pace and why', p.overall.status === 'Behind' && s.status === 'Behind' && s.paceVsPlan === 0.61 && /45\.5% done with 74\.5% of the time used/.test(s.statusBecause[0]));
   check('payload carries the stuck tasks with reasons', s.blockedOrWaitingTasks.length === 2 && s.blockedOrWaitingTasks.some((t) => t.reason === 'Ceiling void zones not confirmed'));
   check('payload carries the pending prerequisite', s.prerequisitesPending.length === 1 && s.prerequisitesPending[0].id === 'P02');
   check('payload lists only unfinished groups', s.unfinishedGroups.length === 1 && s.unfinishedGroups[0].group === 'Modelling');
@@ -247,7 +246,6 @@ const reset = () => { AI.clearOverloadMemory(); AI._setOverloadWaits([1, 1, 1, 1
   const s3 = p.sites.find((s) => s.site === 'F-03');
   check('a site with source-data problems carries them to the model', Array.isArray(s3.dataWarnings) && s3.dataWarnings.some((w) => /Sheet header code = F-01; register row = F-03/.test(w)), JSON.stringify(s3.dataWarnings));
   check('a clean site carries none', p.sites.find((s) => s.site === 'F-01').dataWarnings === undefined);
-  check('the model is told pace rests on fewer sites than listed', p.overall.paceCountsSites === '1 of 2' && p.overall.notCountedInPace[0].code === 'F-03', JSON.stringify(p.overall));
   const sys = AI.previewPayload({ payload: p, settings: SETTINGS }).system;
   check('the system prompt tells it not to hide data warnings', /dataWarnings/.test(sys) && /never hide them/.test(sys));
   check('and not to present pace as a verdict on every site', /paceCountsSites/.test(sys) && /Do not present it as a verdict on all/.test(sys));
@@ -258,12 +256,7 @@ const reset = () => { AI.clearOverloadMemory(); AI._setOverloadWaits([1, 1, 1, 1
 {
   const p = AI.buildConclusionPayload(briefOne);
   const s1 = p.sites[0];
-  check('both lenses are given: pace and forecast', s1.paceVsPlan === 0.61 && s1.forecast === '2026-06-21' && s1.daysForecastIsAfterTarget === 112 && s1.forecastReliable === true);
-  check('the recent finishing rate is given when it can be trusted', JSON.stringify(s1.finishedInLast3Weeks) === '[0,1,0]');
-  check('no old colour vocabulary reaches the model', !/"rating"|GREEN|AMBER|RED\b/.test(JSON.stringify(p)), JSON.stringify(p).match(/"rating"|GREEN|AMBER|RED\b/)?.[0]);
   const sys = AI.previewPayload({ payload: p, settings: SETTINGS }).system;
-  check('the model is told the three statuses and to reconcile the two measures', /On track, Needs attention or Behind/.test(sys) && /do not label a site good or poor from one measure alone/.test(sys));
-  check('the model is told what an unreliable forecast means', /forecastReliable is false/.test(sys) && /average speed since the site started/.test(sys));
   check('the model is told a dash in scope means nothing is left, and not to invent', /"-" in the workbook means nothing is left/.test(sys) && /never invent what a scope point means/.test(sys));
   check('the schema asks for the plain verdict words', AI.buildPrompt(p).includes('On track | Needs attention | Will miss target | Cannot tell'));
   const v = (verdict) => AI.validateConclusion({ headline: 'h', sites: [{ site: 'F-01', verdict, reason: 'r' }] }, ['F-01'], []).sites[0].verdict;
@@ -280,14 +273,41 @@ const reset = () => { AI.clearOverloadMemory(); AI._setOverloadWaits([1, 1, 1, 1
   const vb = buildBrief(vm, { codes: ['F-01', 'F-03'], now: NOW });
   const pp = AI.buildConclusionPayload(vb);
   const f03 = pp.sites.find((s) => s.site === 'F-03');
-  check('an unreliable forecast is marked so, and the recent rate is withheld', f03.forecastReliable === false && f03.finishedInLast3Weeks === undefined && /average speed/.test(f03.forecastMethod));
   check('scope reaches the model: summary, pending points, ages', f03.scope.summary === '3 scope items: 1 clear, 1 with a pending point, 1 not yet updated.' && f03.scope.pendingPoints.length === 2, JSON.stringify(f03.scope));
   const wall = f03.scope.pendingPoints.find((x) => x.no === '1');
   check('a pending point carries its text and how long it has waited', wall.pending === 'Bld details in pending' && wall.daysWaiting === 88 && wall.item === 'Wall details', JSON.stringify(wall));
   check('a not-yet-updated item is passed as such', f03.scope.pendingPoints.find((x) => x.no === '2').pending === 'not yet updated');
   check('cleared scope items are only counted, not sent', !JSON.stringify(f03.scope).includes('Foundations plan'));
   check('a site with no Scope table sends no scope block', pp.sites.find((s) => s.site === 'F-01').scope === undefined);
-  check('the overall block carries the plain status and the trend slot', typeof pp.overall.status === 'string' && 'paceTrend' in pp.overall);
+}
+
+
+/* ------------- 6. the model gets what the page shows: no pace, no forecast ------------- */
+{
+  const p = AI.buildConclusionPayload(briefOne);
+  const s1 = p.sites[0];
+  const text = JSON.stringify(p);
+  check('completion, submission date and days left are given', s1.percentComplete === 45.5 && s1.submissionDate === '2026-03-01' && s1.daysToSubmission === 13);
+  check('whether work happened since the last update is given, with the date compared with', s1.workSinceLastUpdate.worked === false && s1.workSinceLastUpdate.tasksChanged === 0 && s1.workSinceLastUpdate.since === '2026-02-08', JSON.stringify(s1.workSinceLastUpdate));
+  check('who is working is given', JSON.stringify(s1.resourcesWorking) === '["R2","R3","R4"]');
+  check('the overall figure is the simple average', p.overall.averagePercentComplete === 45.5 && p.overall.sitesCounted === 1);
+  check('no pace, forecast, status word or time-used figure is sent', !/pace|forecast|statusBecause|statusNote|percentTimeElapsed|daysForecast|finishedInLast3Weeks|RED|AMBER|GREEN/.test(text) && !('status' in s1) && !('status' in p.overall), text.match(/pace|forecast|statusBecause|percentTimeElapsed|daysForecast|finishedInLast3Weeks|RED|AMBER|GREEN/)?.[0]);
+  const sys = AI.previewPayload({ payload: p, settings: SETTINGS }).system;
+  check('the model is told it has no pace or forecast, and not to invent one', /NOT given a pace or a forecast finish date, and you must not invent one/.test(sys));
+  check('the model is told what to judge from', /percentComplete, daysToSubmission/.test(sys) && /workSinceLastUpdate/.test(sys));
+  check('the model is told to say "Cannot tell" when a judgement needs a rate it lacks', /Where a judgement would need a rate you do not have, say "Cannot tell"/.test(sys));
+  check('the model is told the colour bands so it does not contradict the page', /red below 30%, orange 30 to under 60%, green 60 to under 90%, blue 90% and above/.test(sys));
+  check('the old status vocabulary is gone from the instructions', !/On track, Needs attention or Behind|forecastReliable|paceVsPlan/.test(sys));
+  const wk = (await (async () => { const m = await (async () => { const buf = XLSX.write(fixtureWorkbook(XLSX, STATUS), { type: 'array', bookType: 'xlsx' }); return parseWorkbook(await readWorkbook({ name: 'f.xlsx', arrayBuffer: async () => buf })); })(); m.sites[0].detail.tasks.find((t) => t.id === 'T020-07').weekly[5] = STATUS.WIP; return buildBrief(m, { codes: ['F-01'], now: NOW }); })());
+  const w = AI.buildConclusionPayload(wk).sites[0].workSinceLastUpdate;
+  check('a task started this week is passed as work', w.worked === true && w.tasksChanged === 1 && w.started === 1, JSON.stringify(w));
+  const fb = new Blob([JSON.stringify(briefOne)]).size;
+  check('a first update is passed as "nothing to compare with", not as no work', (() => {
+    const fake = JSON.parse(JSON.stringify(briefOne));
+    fake.sites[0].activity = { known: false, reason: 'first update, so there is nothing earlier to compare with' };
+    const x = AI.buildConclusionPayload(fake).sites[0].workSinceLastUpdate;
+    return x.worked === null && /first update/.test(x.note);
+  })());
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -10,6 +10,7 @@ import { el, mount, toast, confirmDialog, openModal, clamp } from '../core/util.
 import { readWorkbook, parseWorkbook } from '../core/parser.js';
 import { dropMilestoneColumns, unregisteredSheets, otherProblems } from '../core/normalise.js';
 import { attachScope } from '../core/scope.js';
+import { attachRegister } from '../core/register.js';
 import { buildBrief, engineSummary } from '../core/brief.js';
 import { renderBriefHTML, BRIEF_CSS } from '../core/briefview.js';
 import {
@@ -43,7 +44,7 @@ const problemText = (p) => (typeof p === 'string' ? p : (p?.message || p?.text |
 
 async function parseFile(file) {
   const wb = await readWorkbook(file);
-  const model = attachScope(dropMilestoneColumns(parseWorkbook(wb)), wb);
+  const model = attachRegister(attachScope(dropMilestoneColumns(parseWorkbook(wb)), wb), wb);
   if (!model.sites?.length) {
     const why = (model.problems || []).map(problemText).slice(0, 3).join(' ');
     throw new Error(`No sites could be read from "${file.name}". ${why || 'Check it is a tracker workbook with a Sites sheet.'}`);
@@ -143,9 +144,8 @@ function readPanel(st) {
     const warns = pv.warnings || [];
     const hdr = warns.find((w) => w.id === 'Q-HDR');
     if (hdr) checks.push(el('span', { class: 'tag tag--bad', title: hdr.text, text: 'Sheet header disagrees' }));
-    if (warns.some((w) => w.id === 'NO-START' || w.id === 'NO-TARGET')) checks.push(el('span', { class: 'tag tag--warn', title: 'The register has no start or target date for this site, so pace cannot be measured.', text: 'Register date missing' }));
+    if (warns.some((w) => w.id === 'NO-TARGET')) checks.push(el('span', { class: 'tag tag--warn', title: 'The register has no submission date for this site.', text: 'Submission date missing' }));
     if (warns.some((w) => w.id === 'COLUMN')) checks.push(el('span', { class: 'tag tag--warn', title: warns.find((w) => w.id === 'COLUMN').text, text: 'Column left out' }));
-    if (warns.some((w) => w.id === 'WEEKS')) checks.push(el('span', { class: 'tag tag--warn', title: warns.find((w) => w.id === 'WEEKS').text, text: 'Week columns not weekly' }));
     if (warns.some((w) => w.id === 'DUP-ID')) checks.push(el('span', { class: 'tag tag--warn', title: warns.find((w) => w.id === 'DUP-ID').text, text: 'Repeated task ID' }));
     if (pv.scope?.found) checks.push(el('span', { class: 'tag', title: pv.scope.text, text: `Scope read: ${pv.scope.counts.total} item${pv.scope.counts.total === 1 ? '' : 's'}` }));
     else if (!pv.noData) checks.push(el('span', { class: 'tag tag--warn', title: 'No table with Scope and Comments columns was found on this sheet, so scope is not shown for it.', text: 'No Scope table' }));

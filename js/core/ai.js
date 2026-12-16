@@ -44,8 +44,8 @@ Everything you are given was calculated by software from the project's tracker w
 - Mention ONLY the sites listed in the data. Never refer to, compare with or speculate about any other site.
 - Resources appear as codes such as R1. Use the codes as given.
 - If the data is too thin to judge a site, say "Cannot tell" and say what is missing.
-- Each site has a "status": On track, Needs attention or Behind. It comes from two separate measures, both given to you: progress against an even-spread plan (paceVsPlan; 1.0 means exactly on plan) and the forecast finish against the target. Say which one drives a status. Where the two seem to disagree (behind plan but forecast on time, or the reverse), explain both in plain words; do not label a site good or poor from one measure alone.
-- forecastReliable is false when the sheet's weekly columns are not a week apart; the forecast is then the average speed since the site started, and is only an estimate.
+- You are NOT given a pace or a forecast finish date, and you must not invent one. Judge each site from what you are given: percentComplete, daysToSubmission (negative means the date has passed), how much work is left, whether any work happened since the last update (workSinceLastUpdate), and what is stuck, waiting or pending. Where a judgement would need a rate you do not have, say "Cannot tell" and say what is missing.
+- On the page, each site's bar is coloured by percentComplete: red below 30%, orange 30 to under 60%, green 60 to under 90%, blue 90% and above. Do not contradict that reading of the colour.
 - "scope" lists scope items that still have something pending ("-" in the workbook means nothing is left, so cleared items are only counted). A point that has waited long (daysWaiting), is linked to a task that is stuck or in progress, or is new since last week, can mean more work or a risk to the date. Mention scope only where it matters, and never invent what a scope point means.
 - A site may carry "dataWarnings": problems found in its source data (a sheet that may belong to another site, missing dates, stale status). Say so where they affect your reading; never hide them or reason as if the figures were certain.
 - The overall pace may rest on fewer sites than are listed (see paceCountsSites and notCountedInPace). Do not present it as a verdict on all of them.
@@ -69,28 +69,24 @@ export function buildConclusionPayload(brief) {
       site: s.code,
       description: s.description || undefined,
       priority: s.priority || undefined,
-      status: s.statusWord,
-      statusBecause: s.statusReasons,
-      statusNote: s.statusNote || undefined,
+      percentComplete: s.pctByWeight,
+      stage: s.stage || undefined,
+      resourcesWorking: s.people?.length ? s.people : undefined,
+      submissionDate: s.target,
+      daysToSubmission: s.daysToSubmission,
       statusAsAt: s.statusDate,
       week: s.reportingWeek,
+      workSinceLastUpdate: s.activity?.known
+        ? { worked: s.activity.worked, tasksChanged: s.activity.changed, finished: s.activity.finished, started: s.activity.started, movedBack: s.activity.movedBack, since: s.activity.since }
+        : { worked: null, note: s.activity?.reason || 'nothing earlier to compare with' },
       tasks: {
         total: s.counts.total, notApplicable: s.counts.na, counted: s.counts.live, done: s.counts.finished,
         inProgress: s.counts.wip, stuck: s.counts.blocked, waitingOnOthers: s.counts.waiting, notStarted: s.counts.notStarted,
       },
-      percentCompleteByWeight: s.pctByWeight,
-      percentTimeElapsed: s.timeElapsed,
-      paceVsPlan: s.spiProxy,
       taskGroups: { total: s.groups.total, finished: s.groups.complete },
       unfinishedGroups: s.groups.rows.filter((g) => !g.complete).slice(0, CAP.groups).map((g) => ({
         group: g.name, done: g.done, of: g.live, wip: g.wip, blockedOrWaiting: g.blocked + g.waiting,
       })),
-      target: s.schedule.target,
-      forecast: s.schedule.forecastDate,
-      forecastMethod: s.schedule.forecastMethod,
-      forecastReliable: s.schedule.forecastReliable,
-      finishedInLast3Weeks: s.schedule.recentFinished || undefined,
-      daysForecastIsAfterTarget: s.schedule.varianceDays,
       prerequisitesPending: s.prerequisites.pending.slice(0, CAP.prereq).map((p) => ({
         id: p.id, name: p.name, from: p.provider, neededByWeek: p.byWeek, status: p.status,
       })),
@@ -117,12 +113,8 @@ export function buildConclusionPayload(brief) {
     asAt: brief.title.reportDate,
     siteCodes: brief.title.sites,
     overall: {
-      status: brief.portfolio.pace.word,
-      paceRatio: brief.portfolio.pace.ratio,
-      paceTrend: brief.portfolio.pace.trend?.text,
-      percentCompleteAllSites: brief.portfolio.overallPctByWeight,
-      paceCountsSites: `${brief.portfolio.pace.sitesCounted} of ${brief.portfolio.pace.sitesTotal}`,
-      notCountedInPace: brief.portfolio.pace.excluded.length ? brief.portfolio.pace.excluded : undefined,
+      averagePercentComplete: brief.portfolio.average?.pct ?? null,
+      sitesCounted: brief.portfolio.average?.sites ?? 0,
     },
     sites,
   };
