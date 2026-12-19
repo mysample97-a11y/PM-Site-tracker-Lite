@@ -1,8 +1,8 @@
 name: Test and deploy
 
 # Every push and pull request runs the tests. A push to main that passes them
-# also publishes the page to GitHub Pages. In Settings > Pages, Source must be
-# "GitHub Actions".
+# also publishes the page to GitHub Pages (jobs: build, then deploy). In
+# Settings > Pages, Source must be "GitHub Actions".
 on:
   push:
     branches: [main]
@@ -83,17 +83,18 @@ jobs:
       - name: UI workflow
         run: node tools/smoke-dom.mjs
 
-  deploy:
+      - name: Workflow layout (upload and deploy in separate jobs)
+        run: node tools/verify-workflow.mjs
+
+  # The site is uploaded in one job and deployed in another. Doing both in the same
+  # job races: the deploy step can look for the artifact a fraction of a second
+  # before it is visible and fail with "Found 0 artifact(s)". A separate job that
+  # waits for this one (needs: build) cannot, and re-running just the deploy job
+  # does not upload a second copy.
+  build:
     needs: test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v6
 
@@ -103,13 +104,24 @@ jobs:
         run: |
           mkdir _site
           cp -r index.html assets js templates _site/
-          touch _site/.nojekyll
           test -f _site/index.html
           echo "Publishing:"; find _site -type f | sort
 
       - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

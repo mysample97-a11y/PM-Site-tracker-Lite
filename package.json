@@ -1,6 +1,6 @@
 {
   "name": "pm-site-tracker-lite",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "description": "Lighter site progress tracker: reads a tracker workbook, calculates the figures, and asks an AI only for the conclusion.",
   "type": "module",
@@ -11,12 +11,15 @@
     "test:ai": "node tools/verify-ai.mjs",
     "test:view": "node tools/verify-view.mjs",
     "test:ui": "node tools/smoke-dom.mjs",
-    "test": "node tools/check-refs.mjs && node tools/verify-core.mjs && node tools/verify-brief.mjs && node tools/verify-ai.mjs && node tools/verify-view.mjs && node tools/smoke-dom.mjs",
-    "brief": "node tools/print-brief.mjs"
+    "test": "node tools/check-refs.mjs && node tools/verify-core.mjs && node tools/verify-brief.mjs && node tools/verify-ai.mjs && node tools/verify-view.mjs && node tools/smoke-dom.mjs && node tools/verify-workflow.mjs",
+    "brief": "node tools/print-brief.mjs",
+    "test:workflow": "node tools/verify-workflow.mjs"
   },
   "devDependencies": {
     "jsdom": "^30.1.3"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "license": "MIT"
 }
